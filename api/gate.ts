@@ -1,6 +1,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { runGateMintHttp } from '../src/lib/gateHttp.js';
 import { resolveGateSecret } from '../src/lib/gateSecret.js';
+import { honeypotStoreFromEnv } from '../src/lib/honeypotStore.js';
 
 function clientIp(req: VercelRequest): string {
   const xf = req.headers['x-forwarded-for'];
@@ -18,20 +19,26 @@ function header(req: VercelRequest, name: string): string {
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
+  const ip = clientIp(req);
+  const method = (req.method || 'POST').toUpperCase();
+  const banned = method === 'POST' && (await honeypotStoreFromEnv().isFlagged(ip));
   const result = runGateMintHttp(
     {
       method: req.method || 'POST',
       origin: header(req, 'origin'),
       requestHost: header(req, 'host'),
-      clientKey: clientIp(req),
+      clientKey: ip,
       cookieHeader: header(req, 'cookie'),
       authorization: header(req, 'authorization'),
       ticketHeader: header(req, 'x-gate-ticket'),
       newPage: header(req, 'x-gate-new-page') === '1',
+      powSolution: header(req, 'x-gate-pow'),
+      banned,
     },
     {
       secret: resolveGateSecret(),
       secureCookie: true,
+      requirePow: true,
     },
   );
 

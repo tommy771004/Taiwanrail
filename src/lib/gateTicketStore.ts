@@ -67,6 +67,12 @@ export function recordApiAbuseThrottleHit(
   }
 }
 
+/** Mints this client key asked for in the current window (drives the heavier proof of work). */
+export function recentGateMints(clientKey: string, now: number = Date.now()): number {
+  const times = mintBuckets.get(clientKey || 'unknown') ?? [];
+  return times.filter((t) => now - t < GATE_MINT_WINDOW_MS).length;
+}
+
 export function tryConsumeGateMint(
   clientKey: string,
   now: number = Date.now(),

@@ -1,6 +1,7 @@
 User-agent: *
 Allow: /
 Disallow: /api/
+Disallow: /admin-backup/
 
 # Large static data files — skip indexing but let the app fetch them
 Disallow: /data/tra-timetable.json
@@ -26,6 +27,7 @@ User-agent: Bytespider
 User-agent: cohere-ai
 Allow: /
 Disallow: /api/
+Disallow: /admin-backup/
 Disallow: /data/tra-timetable.json
 Disallow: /data/thsr-timetable.json
 Disallow: /data/tra-daily/

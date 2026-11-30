@@ -12,6 +12,8 @@ import { runTdxProxyHttp } from './src/lib/tdxProxyHttp';
 import { tryConsumeApiAbuseSlot } from './src/lib/apiAbuseThrottleStore';
 import { runGateMintHttp } from './src/lib/gateHttp';
 import { resolveGateSecret } from './src/lib/gateSecret';
+import { TRAP_PATH_RE, classifyTrapPath, runTrapHttp } from './src/lib/honeypot';
+import { honeypotStoreFromEnv } from './src/lib/honeypotStore';
 import { IP_GEO_CACHE_CONTROL, ipLocationFromHeaders } from './src/lib/ipLocation';
 import { allowTransformedInlineScripts } from './scripts/csp-inline-hashes.mjs';
 
@@ -72,21 +74,48 @@ async function startServer() {
     );
   };
 
-  app.all('/api/gate', (req, res) => {
+  // Mirrors api/trap.ts (ADR-0006).
+  app.all(TRAP_PATH_RE, async (req, res) => {
+    const kind = classifyTrapPath(req.path);
+    const priorHits = kind
+      ? await honeypotStoreFromEnv().recordHit({
+          ip: clientKeyFrom(req),
+          path: req.path,
+          kind,
+          userAgent: (req.headers['user-agent'] as string) || '',
+          country: '',
+        })
+      : 0;
+    const result = runTrapHttp(
+      { pathname: req.path, acceptEncoding: (req.headers['accept-encoding'] as string) || '', priorHits },
+      { canaryEnv: process.env.HONEYPOT_ENV_FILE },
+    );
+    for (const [name, value] of Object.entries(result.headers)) res.setHeader(name, value);
+    res.status(result.status).end(result.body);
+  });
+
+  app.all('/api/gate', async (req, res) => {
+    const clientKey = clientKeyFrom(req);
+    const banned =
+      (req.method || 'POST').toUpperCase() === 'POST' &&
+      (await honeypotStoreFromEnv().isFlagged(clientKey));
     const result = runGateMintHttp(
       {
         method: req.method || 'POST',
         origin: (req.headers.origin as string) || '',
         requestHost: (req.headers.host as string) || `localhost:${PORT}`,
-        clientKey: clientKeyFrom(req),
+        clientKey,
         cookieHeader: (req.headers.cookie as string) || '',
         authorization: (req.headers.authorization as string) || '',
         ticketHeader: (req.headers['x-gate-ticket'] as string) || '',
         newPage: req.headers['x-gate-new-page'] === '1',
+        powSolution: (req.headers['x-gate-pow'] as string) || '',
+        banned,
       },
       {
         secret: resolveGateSecret(),
         secureCookie: false,
+        requirePow: true,
       },
     );
     for (const [name, value] of Object.entries(result.headers)) {
@@ -309,6 +338,7 @@ async function startServer() {
       res.send(`User-agent: *
 Allow: /
 Disallow: /api/
+Disallow: /admin-backup/
 
 # Large static data files — skip indexing but let the app fetch them
 Disallow: /data/tra-timetable.json

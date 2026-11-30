@@ -57,6 +57,7 @@ function varcharLengths(sql: string, table: string): Map<string, number> {
 const CASES = [
   { table: 'query_logs', ddl: 'db/query_logs.sql', fn: 'api/log.ts' },
   { table: 'feedbacks', ddl: 'db/feedbacks.sql', fn: 'api/feedback.ts' },
+  { table: 'honeypot_hits', ddl: 'db/honeypot_hits.sql', fn: 'src/lib/honeypotStore.ts' },
 ];
 
 for (const { table, ddl, fn } of CASES) {

@@ -99,6 +99,7 @@ npm run test:train-position # 列車位置推算: 待發/進站/停靠/行駛/�
 npm run test:bus-data # 公車: snapshot encode/parse round trip, places and road sides, search fold, canonical ETA URLs, ETA statuses
 npm run test:changelog # 功能更新記錄: real dates newest first, both languages, added → changed → removed
 npm run test:youbike  # 單車: official/Taipei feed normalising, nearby/search(台=臺)/ids, 60 s cache, stale + Taipei fallback, HTTP contract
+npm run test:honeypot # 蜜罐: scanner paths only (never a real page or dataset), bomb once per address, ban fails open
 npm run test:ip-location # 網路位置: Vercel IP headers → lat/lon, missing/broken → nothing (never a default), never CDN-cached
 npm run test:request-savings # 1-day browser cache on icons + /data/ only, favicon.ico exists, /api/log browser-side dedup matches the server's key
 npm run fetch-data       # tsx scripts/fetch-tdx-data.ts — pulls fresh TDX static rail data into public/data/
@@ -243,6 +244,16 @@ path-specific TTLs, and serve stale cache on 429/5xx. Critical gotchas encoded t
   bundles never send, and a refused page stops all live calls behind `ReloadPrompt`. Bump
   `LIVE_CLIENT_VERSION` (`src/lib/liveClientVersion.ts`) only when open tabs must stop; it is
   deliberately not the commit SHA, because the daily data deploy would interrupt every open tab.
+- **Honeypot and proof of work (ADR-0006).** Scanner paths (`TRAP_REWRITE_SOURCE` in
+  `src/lib/honeypot.ts`: `.env`, `*.php`, `wp-*`, `.git/`, `/admin-backup/` …) rewrite to `api/trap.ts`
+  before the SPA catch-all: a fake `.env` (or the `HONEYPOT_ENV_FILE` canary), a fake listing at
+  `/admin-backup/` (robots.txt Disallow + a hidden nofollow link), and a 1 MB → 1 GiB gzip bomb once per
+  address per 24 h. Hits go to `honeypot_hits` (`db/honeypot_hits.sql`) and `/api/gate` gives that
+  address no ticket for 24 h — live data only, never the pages, because of carrier NAT. `/api/gate`
+  also requires a solved SHA-256 challenge (`gatePow.ts` / `powSolver.ts`, 16 bits, 20 for a fast
+  minter), handed out with each ticket. Never answer suspected abuse with fabricated transit data.
+  `npm run test:honeypot`, `npm run test:gate-ticket`; edge rate limits in
+  `docs/vercel-firewall-rate-limit-guide.md`.
 - `v3/Rail/TRA/DailyTrainTimetable/TrainNo/{no}?$filter=TrainDate eq '…'` is not a TDX route: it
   answers 404 even for a train that runs that day. The gateway answers that URL from the whole-day
   `DailyTrainTimetable/TrainDate/{date}` (TTL 1 h, ~4 MB held in instance memory, one train sent to

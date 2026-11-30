@@ -51,6 +51,10 @@
       "destination": "/api/proxy"
     },
     {
+      "source": "/((?:.*/)?\\.env(?:\\..*)?|(?:.*/)?\\.git/.*|\\.aws/.*|\\.ssh/.*|\\.svn/.*|\\.DS_Store|.*\\.php\\d?(?:/.*)?|wp-(?:admin|content|includes|login)(?:/.*)?|phpmyadmin(?:/.*)?|pma(?:/.*)?|admin-backup(?:/.*)?|.*\\.(?:sql|sql\\.gz|bak|old|swp)|cgi-bin/.*|actuator(?:/.*)?|server-status|vendor/phpunit/.*|backup\\.zip)",
+      "destination": "/api/trap"
+    },
+    {
       "source": "/((?!api/|\\.well-known/).*)",
       "destination": "/index.html"
     }

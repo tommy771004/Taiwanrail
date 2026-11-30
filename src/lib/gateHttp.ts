@@ -17,12 +17,24 @@ import {
   verifyGateTicket,
   extractTicketFromHeaders,
 } from './gateTicketCrypto.js';
-import { tryConsumeGateMint } from './gateTicketStore.js';
+import { recentGateMints, tryConsumeGateMint } from './gateTicketStore.js';
+import {
+  GATE_POW_DIFFICULTY,
+  GATE_POW_HEAVY_DIFFICULTY,
+  issuePowChallenge,
+  verifyPowSolution,
+} from './gatePow.js';
 import { GATE_MINT_WINDOW_MS } from './gateTicketStore.js';
 import { LIVE_CLIENT_VERSION } from './liveClientVersion.js';
 
 /** Body `code` telling a current bundle to stop and ask the rider to reload. */
 export const GATE_RELOAD_REQUIRED = 'reload_required';
+
+/**
+ * A client key that already used this many mint slots in the window gets the heavier
+ * proof of work. A page load uses two (challenge + mint) and a renewal one.
+ */
+export const GATE_POW_HEAVY_AFTER_MINTS = 5;
 
 export interface GateMintHttpRequest {
   method: string;
@@ -34,12 +46,18 @@ export interface GateMintHttpRequest {
   ticketHeader?: string;
   /** First mint of a page load (`X-Gate-New-Page`); old bundles never send it. */
   newPage?: boolean;
+  /** Solved proof of work (`X-Gate-Pow: <challenge>:<nonce>`). */
+  powSolution?: string;
+  /** The client key hit a honeypot recently (ADR-0006): no ticket, no explanation. */
+  banned?: boolean;
 }
 
 export interface GateMintHttpOptions {
   secret: string;
   now?: number;
   secureCookie?: boolean;
+  /** Require a solved proof of work before minting (ADR-0006). Production and server.ts set it. */
+  requirePow?: boolean;
 }
 
 export interface GateMintHttpResponse {
@@ -54,7 +72,7 @@ function corsHeaders(origin: string): Record<string, string> {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Gate-Ticket, X-Gate-New-Page',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Gate-Ticket, X-Gate-New-Page, X-Gate-Pow',
   };
 }
 
@@ -106,7 +124,12 @@ export function runGateMintHttp(
     return { status: 403, body: { error: 'Forbidden' }, headers: {} };
   }
 
-  const mint = tryConsumeGateMint(request.clientKey || 'unknown', now);
+  if (request.banned) {
+    return { status: 403, body: { error: 'Forbidden' }, headers: { ...corsHeaders(origin), 'Cache-Control': 'no-store' } };
+  }
+
+  const clientKey = request.clientKey || 'unknown';
+  const mint = tryConsumeGateMint(clientKey, now);
   if (!mint.allow) {
     const status = mint.reason === 'escalated' ? 403 : 429;
     return {
@@ -120,6 +143,31 @@ export function runGateMintHttp(
       },
     };
   }
+
+  const nextPow = () =>
+    issuePowChallenge(
+      clientKey,
+      options.secret,
+      now,
+      recentGateMints(clientKey, now) >= GATE_POW_HEAVY_AFTER_MINTS
+        ? GATE_POW_HEAVY_DIFFICULTY
+        : GATE_POW_DIFFICULTY,
+    );
+
+  if (options.requirePow) {
+    const verdict = verifyPowSolution(request.powSolution || '', clientKey, options.secret, now);
+    if (!verdict.ok) {
+      // `reload_required` makes a bundle from before the proof of work reload into one that
+      // solves it; a current bundle sees `pow` first, solves it and asks again.
+      return {
+        status: 403,
+        body: { error: 'Proof of work required', code: GATE_RELOAD_REQUIRED, pow: nextPow() },
+        headers: { ...corsHeaders(origin), 'Cache-Control': 'no-store' },
+      };
+    }
+  }
+  // Handed out with every ticket, so the silent renewal can solve it before asking.
+  const pow = options.requirePow ? { pow: nextPow() } : {};
 
   const secure =
     options.secureCookie !== false &&
@@ -156,7 +204,7 @@ export function runGateMintHttp(
       const maxAge = Math.max(0, Math.ceil((existing.exp - now) / 1000));
       return {
         status: 200,
-        body: { ticket: existingToken, expiresAt: existing.exp, minClientVersion: LIVE_CLIENT_VERSION },
+        body: { ticket: existingToken, expiresAt: existing.exp, minClientVersion: LIVE_CLIENT_VERSION, ...pow },
         headers: {
           ...corsHeaders(origin),
           'Set-Cookie': [buildSetCookieHeader(existing.jti, maxAge, secure), chainCookie],
@@ -171,7 +219,7 @@ export function runGateMintHttp(
 
   return {
     status: 200,
-    body: { ticket, expiresAt: claims.exp, minClientVersion: LIVE_CLIENT_VERSION },
+    body: { ticket, expiresAt: claims.exp, minClientVersion: LIVE_CLIENT_VERSION, ...pow },
     headers: {
       ...corsHeaders(origin),
       'Set-Cookie': [
