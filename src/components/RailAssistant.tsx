@@ -1,5 +1,5 @@
 /**
- * RailAssistant — 「AI 乘車助理」對話面板（台鐵／高鐵／捷運／規劃分頁）。
+ * RailAssistant — 「AI 乘車助理」對話面板（台鐵／高鐵／捷運／公車／規劃分頁）。
  *
  * 由 App 延後載入：第一次按下啟動鈕才下載這個 chunk，之後保持掛載（關閉只是隱藏），
  * 對話才不會因為關掉面板而消失。context 由 App 的 getContext() 在每次發問時組，
@@ -8,6 +8,7 @@
  * 回答提到的車次，用 context 裡的真實資料畫成小卡（時間、車種不取自模型的文字）。
  * 捷運分頁沒有車次，不畫小卡；看的是畫面上的到站看板或站到站結果（`context.metro`）。
  * 規劃分頁也不畫小卡；看的是這次規劃到的路線（`context.plan`）。
+ * 公車分頁也不畫小卡；看的是畫面上的站牌、路線、常用或附近站位（`context.bus`）。
  * 字串走 i18next：`assistant` namespace 在這個 chunk 載入時註冊，不進 entry bundle。
  * 規則與回答邊界見 src/lib/railAssistant.ts。
  */
@@ -20,6 +21,7 @@ import { askRailAssistant, type AssistantQuota } from '../lib/railAssistantClien
 import { MAX_MESSAGE_CHARS, durationMinutes, type AssistantContext, type AssistantReply, type AssistantTrain, type AssistantTransport } from '../lib/railAssistant';
 import { metroHasData } from '../lib/metroAssistant';
 import { planHasData } from '../lib/planAssistant';
+import { busHasData, type BusAssistantView } from '../lib/busAssistant';
 
 const NS = 'assistant';
 
@@ -61,6 +63,18 @@ const BUNDLES = {
       greetingNoSearch: '嗨，我可以用你規劃到的路線回答問題。先在上方選好起點和終點並按「規劃路線」，再來問我。',
       suggestions: { fastest: '哪條最快？', cheapest: '最便宜的是哪條？', leave: '什麼時候要出發？', transfers: '轉乘最少的是哪條？', howTo: '單車接駁是什麼意思？' },
       disclaimer: 'AI 回答可能出錯，時間與票價以畫面上的路線和營運公司公告為準。票價只算搭車，不含計程車與單車的費用。',
+    },
+    bus: {
+      subtitle: '用畫面上的公車到站資料回答',
+      placeholder: '問問某路公車還要多久…',
+      thinking: '正在看畫面上的到站時間…',
+      greetingStop: '嗨，我可以根據這個站牌的到站時間回答問題，例如某路公車還要多久、哪班最快來。',
+      greetingRoute: '嗨，我可以根據這條路線每一站的到站時間回答問題，例如某一站還要多久。',
+      greetingFavs: '嗨，我可以根據你的常用回答問題，例如哪班最快來。',
+      greetingNearby: '嗨，我可以告訴你附近站牌有哪些公車。點一個站牌看到到站時間後，就能問我還要多久。',
+      greetingNoSearch: '嗨，我可以用畫面上的公車到站時間回答問題。先點一個站牌或一條路線，再來問我。',
+      suggestions: { soonest: '哪班最快來？', which: '這站有哪些公車？', nearby: '附近有哪些公車？', route: '{{route}} 還要多久？', stop: '{{stop}} 還要多久？', last: '還有公車嗎？', fare: '公車票價多少？', howTo: '公車怎麼刷卡？' },
+      disclaimer: 'AI 回答可能出錯，到站時間以畫面上的資料和站牌公告為準。到站分鐘是預估，不是保證。',
     },
     trainNo: '{{no}} 次',
     returnLeg: '回程',
@@ -113,6 +127,18 @@ const BUNDLES = {
       suggestions: { fastest: 'Which route is fastest?', cheapest: 'Which route is cheapest?', leave: 'When should I leave?', transfers: 'Which has the fewest transfers?', howTo: 'What does Bike + transit mean?' },
       disclaimer: 'AI can make mistakes. Check times and fares against the routes on screen and operator notices. Fares cover the rides only, not taxis or bikes.',
     },
+    bus: {
+      subtitle: 'Answers from the bus arrivals on screen',
+      placeholder: 'Ask when a bus is coming…',
+      thinking: 'Reading the arrival times on screen…',
+      greetingStop: 'Hi! I can answer from this stop\'s arrival times, such as how long until a bus comes or which comes first.',
+      greetingRoute: 'Hi! I can answer from this route\'s arrival times, such as how long until it reaches a stop.',
+      greetingFavs: 'Hi! I can answer from your saved stops, such as which bus comes first.',
+      greetingNearby: 'Hi! I can tell you which buses stop nearby. Tap a stop to see its arrival times, then ask me how long.',
+      greetingNoSearch: 'Hi! I answer from the bus arrival times on screen. Open a stop or a route first, then ask me.',
+      suggestions: { soonest: 'Which bus comes first?', which: 'Which buses stop here?', nearby: 'Which buses are nearby?', route: 'How long until the {{route}}?', stop: 'How long until it reaches {{stop}}?', last: 'Are buses still running?', fare: 'How much is the bus fare?', howTo: 'How do I pay on the bus?' },
+      disclaimer: 'AI can make mistakes. Check arrival times against the data on screen and the stop sign. Arrival minutes are estimates, not a promise.',
+    },
     trainNo: 'Train {{no}}',
     returnLeg: 'Return',
     duration: '{{h}} h {{m}} min',
@@ -159,6 +185,24 @@ function planViewOf(context: AssistantContext): PlanView {
   return context.plan!.routes.length ? 'routes' : 'none';
 }
 
+/** 公車分頁畫面上是哪一頁，以及建議問題要用的一條路線、一個站名 */
+type BusInfo = { view: BusAssistantView; route?: string; stop?: string } | null;
+
+function busInfoOf(context: AssistantContext): BusInfo {
+  const bus = context.bus;
+  if (!bus || !busHasData(bus)) return null;
+  if (bus.view === 'stop') {
+    const rows = bus.stop!.sides.flatMap((s) => s.rows);
+    const coming = rows.find((r) => r.eta.kind === 'minutes' || r.eta.kind === 'arriving');
+    return { view: 'stop', route: (coming ?? rows[0])?.route };
+  }
+  if (bus.view === 'route') {
+    const stop = bus.route!.stops.find((s) => s.focus)?.name;
+    return { view: 'route', stop };
+  }
+  return { view: bus.view };
+}
+
 let nextId = 1;
 
 export default function RailAssistant({ open, onClose, getContext, transport }: Props) {
@@ -169,6 +213,7 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
   const [hasSearch, setHasSearch] = useState(false);
   const [metroView, setMetroView] = useState<MetroView>(null);
   const [planView, setPlanView] = useState<PlanView>(null);
+  const [busInfo, setBusInfo] = useState<BusInfo>(null);
   const [quota, setQuota] = useState<AssistantQuota | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -177,11 +222,16 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
   const exhausted = quota !== null && quota.remaining <= 0;
   const isMetro = transport === 'metro';
   const isPlan = transport === 'plan';
-  /** 捷運、規劃分頁有幾句換成自己的說法 */
+  const isBus = transport === 'bus';
+  /** 捷運、規劃、公車分頁有幾句換成自己的說法 */
   const tx = (key: 'subtitle' | 'placeholder' | 'thinking' | 'disclaimer') =>
-    (isMetro ? t(`metro.${key}`) : isPlan ? t(`plan.${key}`) : t(key));
+    (isMetro ? t(`metro.${key}`) : isPlan ? t(`plan.${key}`) : isBus ? t(`bus.${key}`) : t(key));
   const noteContext = (context: AssistantContext) => {
-    if (isPlan) {
+    if (isBus) {
+      const info = busInfoOf(context);
+      setBusInfo(info);
+      setHasSearch(info !== null);
+    } else if (isPlan) {
       const view = planViewOf(context);
       setPlanView(view);
       setHasSearch(view !== null);
@@ -194,7 +244,9 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
     }
   };
 
-  const accent = isPlan
+  const accent = isBus
+    ? { button: 'bg-violet-600 hover:bg-violet-700 focus-visible:ring-violet-500', chip: 'border-violet-200 text-violet-800 hover:bg-violet-50 dark:border-violet-400/30 dark:text-violet-200 dark:hover:bg-violet-400/10', user: 'bg-violet-600 text-white', icon: 'text-violet-600 dark:text-violet-300' }
+    : isPlan
     ? { button: 'bg-emerald-600 hover:bg-emerald-700 focus-visible:ring-emerald-500', chip: 'border-emerald-200 text-emerald-800 hover:bg-emerald-50 dark:border-emerald-400/30 dark:text-emerald-200 dark:hover:bg-emerald-400/10', user: 'bg-emerald-600 text-white', icon: 'text-emerald-600 dark:text-emerald-300' }
     : isMetro
     ? { button: 'bg-cyan-600 hover:bg-cyan-700 focus-visible:ring-cyan-500', chip: 'border-cyan-200 text-cyan-800 hover:bg-cyan-50 dark:border-cyan-400/30 dark:text-cyan-200 dark:hover:bg-cyan-400/10', user: 'bg-cyan-600 text-white', icon: 'text-cyan-600 dark:text-cyan-300' }
@@ -263,7 +315,18 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
 
   if (typeof document === 'undefined' || !open) return null;
 
-  const suggestions: Array<{ key: string; text: string }> = isPlan
+  const busSuggestionKeys = (): string[] => {
+    switch (busInfo?.view) {
+      case 'stop': return busInfo.route ? ['route', 'soonest', 'which', 'last'] : ['soonest', 'which', 'last'];
+      case 'route': return busInfo.stop ? ['stop', 'last', 'fare'] : ['last', 'fare', 'howTo'];
+      case 'favs': return ['soonest', 'which', 'last'];
+      case 'nearby': return ['nearby', 'fare', 'howTo'];
+      default: return ['howTo', 'fare'];
+    }
+  };
+  const suggestions: Array<{ key: string; text: string }> = isBus
+    ? busSuggestionKeys().map((key) => ({ key, text: t(`bus.suggestions.${key}`, { route: busInfo?.route ?? '', stop: busInfo?.stop ?? '' }) }))
+    : isPlan
     ? (planView === 'routes' ? ['fastest', 'cheapest', 'leave', 'transfers'] : ['howTo'])
         .map((key) => ({ key, text: t(`plan.suggestions.${key}`) }))
     : isMetro
@@ -271,7 +334,9 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
         .map((key) => ({ key, text: t(`metro.suggestions.${key}`) }))
     : (hasSearch ? ['next', 'fastest', 'cheapest', 'last'] : ['howTo'])
         .map((key) => ({ key, text: t(`suggestions.${key}`) }));
-  const greeting = isPlan
+  const greeting = isBus
+    ? t(busInfo?.view === 'stop' ? 'bus.greetingStop' : busInfo?.view === 'route' ? 'bus.greetingRoute' : busInfo?.view === 'favs' ? 'bus.greetingFavs' : busInfo?.view === 'nearby' ? 'bus.greetingNearby' : 'bus.greetingNoSearch')
+    : isPlan
     ? t(planView === 'routes' ? 'plan.greetingRoutes' : planView === 'none' ? 'plan.greetingNoRoutes' : 'plan.greetingNoSearch')
     : isMetro
     ? t(metroView === 'board' ? 'metro.greetingBoard' : metroView === 'trip' ? 'metro.greetingTrip' : 'metro.greetingNoSearch')
