@@ -41,6 +41,8 @@ import {
 import { metroLineByName, metroLineColor, metroLineInkColor } from '../lib/metro';
 import { useTaipeiClock } from '../hooks/useTaipeiClock';
 import { formatServiceTime, taipeiNowMinutes } from '../lib/trainPosition';
+import { buildPlanAssistantData } from '../lib/planAssistantBuild';
+import type { PlanAssistantData } from '../lib/planAssistant';
 
 interface Props {
   isOpen: boolean;
@@ -51,6 +53,11 @@ interface Props {
   onSearch?: () => void;
   /** Live geolocation coordinates from App.tsx when available. */
   geoCoords?: GeoCoords | null;
+  /**
+   * AI 乘車助理：這裡放一個「讀畫面上這次規劃到的路線」的函式，App 在使用者發問時呼叫。
+   * 每次 render 都更新，所以拿到的永遠是畫面現在的樣子（分頁、最快／最省）。
+   */
+  assistantSource?: { current: (() => PlanAssistantData | null) | null };
 }
 
 type Endpoint =
@@ -148,7 +155,7 @@ function fmtDuration(sec: number, zh: boolean): string {
   return r ? `${h} h ${r} min` : `${h} h`;
 }
 
-export default function JourneyPlanner({ isOpen, onClose, inline = false, onSearch, geoCoords }: Props) {
+export default function JourneyPlanner({ isOpen, onClose, inline = false, onSearch, geoCoords, assistantSource }: Props) {
   const { i18n } = useTranslation();
   const zh = i18n.language === 'zh-TW';
   const L = useCallback((z: string, e: string) => (zh ? z : e), [zh]);
@@ -257,6 +264,9 @@ export default function JourneyPlanner({ isOpen, onClose, inline = false, onSear
     const others = [...inData].filter(c => !COUNTY_ORDER.includes(c));
     return [...ordered, ...others];
   }, [combined]);
+
+  // 離開規劃分頁後，助理就讀不到這裡的路線
+  useEffect(() => () => { if (assistantSource) assistantSource.current = null; }, [assistantSource]);
 
   if (!active) return null;
 
@@ -815,6 +825,16 @@ export default function JourneyPlanner({ isOpen, onClose, inline = false, onSear
   };
 
   const activeGroup = groups.find(g => g.key === category) ?? fastestGroup(groups);
+  if (assistantSource) {
+    assistantSource.current = () => buildPlanAssistantData({
+      origin: endpointLabel(origin, ''),
+      destination: endpointLabel(destination, ''),
+      results,
+      tab: activeGroup?.key,
+      searchedAt: searchedAt != null ? formatServiceTime(searchedAt) : undefined,
+      preference: resultGc,
+    });
+  }
   const visibleIdx = activeGroup ? activeGroup.indexes : [];
   const visible = results ? visibleIdx.map(i => results[i]) : [];
   // 最快 / 最省 compare the routes on the open tab.
