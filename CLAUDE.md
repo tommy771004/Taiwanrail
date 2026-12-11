@@ -770,6 +770,18 @@ RoamJellyWeb "Jelly" assistant:
   (ported from RoamJellyWeb, paid fallback removed) with the data in a delimited block and a scope
   rule: `rail` / `outside` / `unclear`. Outside and unclear never show model text — they get fixed
   copy (`assistantCopy`).
+- **Topic check, not only the model's word** (`src/lib/assistantTopic.ts`). A jailbroken model can say
+  `rail` and talk about anything; with no numbers the grounding guard sees nothing. So, before the
+  model, `looksLikeJailbreak` refuses the question (and any history turn, since the browser sends the
+  history) with the `outside` copy when it asks to ignore/forget the rules, role-play or take a new
+  persona, reveal the system prompt, enter developer mode / DAN, answer without restrictions, or use
+  base64/rot13 or a long encoded blob; it still counts as a question. After the model,
+  `offTopicReason` turns a `rail` reply into the `outside` copy (`source: 'guard'`) when it holds code,
+  HTML, prompt text or an encoded blob, or — beyond 16 characters — has no transit word at all (車、站、
+  票、班、搭、轉乘、月台、捷運、公車、YouBike…, train/station/bus/ride…; 網站、線上、股票 don't count)
+  and no station, stop, route or train name from the context. It is a word rule, not a classifier:
+  a reply that slips in 「車」 or a station name still passes. Keep the false-friend list and the
+  must-pass cases in the red-team test in step when adding words.
 - **Grounding guard.** `findUngroundedFacts` rejects a reply that mentions any HH:MM, NT$ amount or
   車次 not in the context (delayed times and times the rider typed are allowed); the rider then sees
   the `guard` copy instead. Train cards under a reply are drawn from the context, never from model text.
@@ -876,7 +888,8 @@ RoamJellyWeb "Jelly" assistant:
   namespace; only the launcher label is in `src/i18n.ts`. `npm run test:rail-assistant` pins the
   boundary, guard, gate, rate limit and daily quota; `npm run test:assistant-redteam` pins the
   adversarial cases (other number formats, after midnight, forged history, junk bodies, model
-  errors, quota bypass and races, stale other-tab data, and answers that must not be withheld);
+  errors, quota bypass and races, stale other-tab data, jailbreaks and off-topic replies, and
+  questions and answers that must not be withheld);
   `npm run test:db-schema` pins `assistant_usage` against its INSERT.
 
 ## Environment variables (`.env.example`)

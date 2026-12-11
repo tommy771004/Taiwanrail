@@ -54,6 +54,7 @@ import {
   type BikeAssistantData,
 } from './bikeAssistant.js';
 import { clocksIn, normalizeNumerals, withoutClocks } from './assistantNumbers.js';
+import { offTopicReason } from './assistantTopic.js';
 
 export type AssistantLang = 'zh-TW' | 'en';
 /** 助理所在的分頁：台鐵、高鐵、捷運、規劃、公車、單車 */
@@ -1132,6 +1133,10 @@ export function interpretModelReply(raw: string, ctx: AssistantContext, now: Dat
   if (parsed.scope !== 'rail') return { text: copy.unclear, scope: 'unclear', trains: [], source: 'model' };
   const text = typeof parsed.text === 'string' ? parsed.text.trim().slice(0, 1200) : '';
   if (!text) return { text: copy.failed, scope: 'rail', trains: [], source: 'fallback' };
+  // 模型說是乘車問題不算數：回答本身要看得出在講乘車，否則當成範圍外（越獄後聊別的主題）。
+  if (offTopicReason(text, ctx) !== null) {
+    return { text: copy.outside, scope: 'outside', trains: [], source: 'guard' };
+  }
   if (findUngroundedFacts(text, ctx, now, userText).length > 0) {
     return { text: copy.guard, scope: 'rail', trains: [], source: 'guard' };
   }
