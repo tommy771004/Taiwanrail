@@ -754,9 +754,9 @@ are illustrative — the real files here are the ones below). Key consequences:
 
 ## AI 乘車助理 (`/api/assistant`)
 
-The 「問 AI」 button on the TRA/HSR and metro tabs opens `src/components/RailAssistant.tsx` (lazy, stays
-mounted once opened so the chat survives closing it; the metro tab has its own instance, so the two
-chats stay apart). It answers **only from what the rider has on screen**, modelled on the sibling
+The 「問 AI」 button on the TRA/HSR, metro and 規劃 tabs opens `src/components/RailAssistant.tsx` (lazy,
+stays mounted once opened so the chat survives closing it; metro and 規劃 each have their own instance,
+so the chats stay apart). It answers **only from what the rider has on screen**, modelled on the sibling
 RoamJellyWeb "Jelly" assistant:
 
 - **Context, not a database.** On every question `App.tsx` rebuilds an `AssistantContext` from live
@@ -803,6 +803,17 @@ RoamJellyWeb "Jelly" assistant:
   departure (±1, the clock moves between question and answer). No train cards on metro. The copy
   (`assistantCopy(lang, 'metro')`) talks about 捷運／輕軌 and 看板／站到站. The daily quota is shared
   with the rail tabs (one count per device). `npm run test:metro-assistant` pins it.
+- **規劃 tab** (`transport: 'plan'`, `src/lib/planAssistant.ts`, pure; the RouteResult → data step is
+  `src/lib/planAssistantBuild.ts`, browser only). `JourneyPlanner` puts a reader in App's
+  `planAssistantSourceRef` the same way. The context is this search's routes (all tabs, each numbered
+  as on screen: tab, travel minutes, start/end, transfers, total fare only when `routeTotalFare` has
+  one, and every leg's kind／line／stops／times／minutes／leg fare), the tab open on screen, the
+  search time and 最快／最省, or "no route". Rule answers on the open tab: 最快 (and a faster route on
+  another tab), 最便宜 (only fully priced routes; says how many were left out, and that taxi／bike cost
+  is not included), 什麼時候出發 (first ride leg of route 1, with the walk before it), 要多久, 票價,
+  轉乘最少, 走多久. The guard uses the minutes check too, and also accepts differences between routes
+  (「快 10 分鐘」「省 NT$20」), the minutes part of 「1 小時 15 分」, and 車次 found in a leg's line name.
+  No train cards. `npm run test:plan-assistant` pins it.
 - Files: `src/lib/railAssistant.ts` (pure, shared by Function and tests), `railAssistantHttp.ts`
   (handler), `api/assistant.ts` (Vercel) and the mirrored `/api/assistant` route in `server.ts` —
   keep the two in sync. UI strings live in the component's lazily registered `assistant` i18n

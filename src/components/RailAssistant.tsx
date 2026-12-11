@@ -1,5 +1,5 @@
 /**
- * RailAssistant — 「AI 乘車助理」對話面板（台鐵／高鐵／捷運分頁）。
+ * RailAssistant — 「AI 乘車助理」對話面板（台鐵／高鐵／捷運／規劃分頁）。
  *
  * 由 App 延後載入：第一次按下啟動鈕才下載這個 chunk，之後保持掛載（關閉只是隱藏），
  * 對話才不會因為關掉面板而消失。context 由 App 的 getContext() 在每次發問時組，
@@ -7,6 +7,7 @@
  *
  * 回答提到的車次，用 context 裡的真實資料畫成小卡（時間、車種不取自模型的文字）。
  * 捷運分頁沒有車次，不畫小卡；看的是畫面上的到站看板或站到站結果（`context.metro`）。
+ * 規劃分頁也不畫小卡；看的是這次規劃到的路線（`context.plan`）。
  * 字串走 i18next：`assistant` namespace 在這個 chunk 載入時註冊，不進 entry bundle。
  * 規則與回答邊界見 src/lib/railAssistant.ts。
  */
@@ -18,6 +19,7 @@ import i18n from '../i18n';
 import { askRailAssistant, type AssistantQuota } from '../lib/railAssistantClient';
 import { MAX_MESSAGE_CHARS, durationMinutes, type AssistantContext, type AssistantReply, type AssistantTrain, type AssistantTransport } from '../lib/railAssistant';
 import { metroHasData } from '../lib/metroAssistant';
+import { planHasData } from '../lib/planAssistant';
 
 const NS = 'assistant';
 
@@ -49,6 +51,16 @@ const BUNDLES = {
       greetingNoSearch: '嗨，我可以用畫面上的捷運資料回答問題。先在上方選一個車站，或用「站到站」查起訖站，再來問我。',
       suggestions: { next: '下一班幾分到？', first: '首班車幾點？', last: '末班車幾點？', fare: '票價多少？', duration: '要坐多久？', howTo: '捷運可以刷悠遊卡嗎？' },
       disclaimer: 'AI 回答可能出錯，班次與票價以畫面上的資料和營運公司公告為準。擁擠度是歷史資料，不是即時。',
+    },
+    plan: {
+      subtitle: '用你規劃到的路線回答',
+      placeholder: '問問哪條最快、什麼時候出發…',
+      thinking: '正在看你規劃到的路線…',
+      greetingRoutes: '嗨，我可以根據你這次規劃到的路線回答問題，例如哪條最快、最便宜、什麼時候要出發。',
+      greetingNoRoutes: '這次規劃沒有找到路線，所以我沒有時間或票價可以參考。可以換個起訖點再規劃一次，或問我怎麼搭車。',
+      greetingNoSearch: '嗨，我可以用你規劃到的路線回答問題。先在上方選好起點和終點並按「規劃路線」，再來問我。',
+      suggestions: { fastest: '哪條最快？', cheapest: '最便宜的是哪條？', leave: '什麼時候要出發？', transfers: '轉乘最少的是哪條？', howTo: '單車接駁是什麼意思？' },
+      disclaimer: 'AI 回答可能出錯，時間與票價以畫面上的路線和營運公司公告為準。票價只算搭車，不含計程車與單車的費用。',
     },
     trainNo: '{{no}} 次',
     returnLeg: '回程',
@@ -91,6 +103,16 @@ const BUNDLES = {
       suggestions: { next: 'When is the next train?', first: 'When is the first train?', last: 'When is the last train?', fare: 'How much is the fare?', duration: 'How long is the ride?', howTo: 'Can I pay with an EasyCard?' },
       disclaimer: 'AI can make mistakes. Check trains and fares against the data on screen and operator notices. Crowding is historical, not live.',
     },
+    plan: {
+      subtitle: 'Answers from the routes you planned',
+      placeholder: 'Ask which route is fastest or when to leave…',
+      thinking: 'Reading your planned routes…',
+      greetingRoutes: 'Hi! I can answer from the routes you planned, such as which is fastest or cheapest and when to leave.',
+      greetingNoRoutes: "This search found no routes, so I have no times or fares to go on. Try other places, or ask me how to get around.",
+      greetingNoSearch: 'Hi! I answer from the routes you plan. Choose a start and an end above and tap Plan route, then ask me.',
+      suggestions: { fastest: 'Which route is fastest?', cheapest: 'Which route is cheapest?', leave: 'When should I leave?', transfers: 'Which has the fewest transfers?', howTo: 'What does Bike + transit mean?' },
+      disclaimer: 'AI can make mistakes. Check times and fares against the routes on screen and operator notices. Fares cover the rides only, not taxis or bikes.',
+    },
     trainNo: 'Train {{no}}',
     returnLeg: 'Return',
     duration: '{{h}} h {{m}} min',
@@ -129,6 +151,14 @@ function metroViewOf(context: AssistantContext): MetroView {
   return context.metro!.mode === 'od' ? 'trip' : 'board';
 }
 
+/** 規劃分頁現在有路線、查過但沒有路線，還是還沒規劃 */
+type PlanView = 'routes' | 'none' | null;
+
+function planViewOf(context: AssistantContext): PlanView {
+  if (!planHasData(context.plan)) return null;
+  return context.plan!.routes.length ? 'routes' : 'none';
+}
+
 let nextId = 1;
 
 export default function RailAssistant({ open, onClose, getContext, transport }: Props) {
@@ -138,6 +168,7 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
   const [busy, setBusy] = useState(false);
   const [hasSearch, setHasSearch] = useState(false);
   const [metroView, setMetroView] = useState<MetroView>(null);
+  const [planView, setPlanView] = useState<PlanView>(null);
   const [quota, setQuota] = useState<AssistantQuota | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -145,10 +176,16 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
 
   const exhausted = quota !== null && quota.remaining <= 0;
   const isMetro = transport === 'metro';
-  /** 捷運分頁有幾句換成捷運的說法 */
-  const tx = (key: 'subtitle' | 'placeholder' | 'thinking' | 'disclaimer') => (isMetro ? t(`metro.${key}`) : t(key));
+  const isPlan = transport === 'plan';
+  /** 捷運、規劃分頁有幾句換成自己的說法 */
+  const tx = (key: 'subtitle' | 'placeholder' | 'thinking' | 'disclaimer') =>
+    (isMetro ? t(`metro.${key}`) : isPlan ? t(`plan.${key}`) : t(key));
   const noteContext = (context: AssistantContext) => {
-    if (isMetro) {
+    if (isPlan) {
+      const view = planViewOf(context);
+      setPlanView(view);
+      setHasSearch(view !== null);
+    } else if (isMetro) {
       const view = metroViewOf(context);
       setMetroView(view);
       setHasSearch(view !== null);
@@ -157,7 +194,9 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
     }
   };
 
-  const accent = isMetro
+  const accent = isPlan
+    ? { button: 'bg-emerald-600 hover:bg-emerald-700 focus-visible:ring-emerald-500', chip: 'border-emerald-200 text-emerald-800 hover:bg-emerald-50 dark:border-emerald-400/30 dark:text-emerald-200 dark:hover:bg-emerald-400/10', user: 'bg-emerald-600 text-white', icon: 'text-emerald-600 dark:text-emerald-300' }
+    : isMetro
     ? { button: 'bg-cyan-600 hover:bg-cyan-700 focus-visible:ring-cyan-500', chip: 'border-cyan-200 text-cyan-800 hover:bg-cyan-50 dark:border-cyan-400/30 dark:text-cyan-200 dark:hover:bg-cyan-400/10', user: 'bg-cyan-600 text-white', icon: 'text-cyan-600 dark:text-cyan-300' }
     : transport === 'hsr'
     ? { button: 'bg-orange-600 hover:bg-orange-700 focus-visible:ring-orange-500', chip: 'border-orange-200 text-orange-800 hover:bg-orange-50 dark:border-orange-400/30 dark:text-orange-200 dark:hover:bg-orange-400/10', user: 'bg-orange-600 text-white', icon: 'text-orange-600 dark:text-orange-300' }
@@ -224,12 +263,17 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
 
   if (typeof document === 'undefined' || !open) return null;
 
-  const suggestions: Array<{ key: string; text: string }> = isMetro
+  const suggestions: Array<{ key: string; text: string }> = isPlan
+    ? (planView === 'routes' ? ['fastest', 'cheapest', 'leave', 'transfers'] : ['howTo'])
+        .map((key) => ({ key, text: t(`plan.suggestions.${key}`) }))
+    : isMetro
     ? (metroView === 'board' ? ['next', 'first', 'last'] : metroView === 'trip' ? ['next', 'fare', 'duration', 'last'] : ['howTo'])
         .map((key) => ({ key, text: t(`metro.suggestions.${key}`) }))
     : (hasSearch ? ['next', 'fastest', 'cheapest', 'last'] : ['howTo'])
         .map((key) => ({ key, text: t(`suggestions.${key}`) }));
-  const greeting = isMetro
+  const greeting = isPlan
+    ? t(planView === 'routes' ? 'plan.greetingRoutes' : planView === 'none' ? 'plan.greetingNoRoutes' : 'plan.greetingNoSearch')
+    : isMetro
     ? t(metroView === 'board' ? 'metro.greetingBoard' : metroView === 'trip' ? 'metro.greetingTrip' : 'metro.greetingNoSearch')
     : hasSearch ? t('greeting') : t('greetingNoSearch');
 
