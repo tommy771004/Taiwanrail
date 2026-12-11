@@ -763,7 +763,8 @@ RoamJellyWeb "Jelly" assistant:
   state (`buildAssistantContext` in `src/lib/railAssistantClient.ts`): station names, date(s), each
   train's 車次／車種／dep／arr, the fare the list shows (`getPrice`), live delay (`liveBoard`, today's
   TRA only), THSR seats, the offline-snapshot time and the recent-search station names. Nothing else
-  (no location, no session id) is sent. The server re-validates it (`sanitizeAssistantContext`).
+  (no coordinates, no session id) is sent; the one exception is `context.nearby` (station names and
+  distances only, see 「離我最近的站」 below). The server re-validates it (`sanitizeAssistantContext`).
 - **Rules first.** `answerLocally` answers short single-intent questions (下一班／首班／末班／最快／
   最便宜／幾班, incl. 回程) straight from the data, with no model call — this keeps working without a key.
 - **Model second.** Anything else goes to OpenRouter **free** models via `src/lib/openrouterClient.ts`
@@ -882,6 +883,30 @@ RoamJellyWeb "Jelly" assistant:
   read times and ages; on TRA/HSR tabs 「N 分」 is checked only when the question names a non-rail tab.
   **The daily quota is still 10 per device across every tab** (`assistantQuota.ts` keys on the
   device, not the tab), and rule answers count too.
+- **「離我最近的站」「我在哪」, and weather** (`src/lib/assistantLocation.ts`, pure; browser side
+  `src/lib/assistantNearby.ts`; `npm run test:assistant-location`). `detectLocationIntent` spots a
+  nearest-station question (離我最近／附近／nearest + 站 or a kind word: 台鐵、高鐵、捷運／輕軌、公車、
+  YouBike; no kind → the current tab's kind, 規劃 → TRA+THSR+metro) and 我在哪. Timetable questions
+  (最近一班), a named place (台北車站附近…), food/hotels and riding-in-weather (颱風天高鐵會停駛嗎) are
+  not location questions. The app's "never prompt on its own" rule holds: the chat first posts its own
+  question with 「使用我目前的位置」／「不用了」, and the browser prompt appears only from that tap
+  (`'granted'` permission locates straight away; `'denied'` or no geolocation answers at once). The fix
+  is taken with `navigator.geolocation` directly (`maximumAge` 0) — **not** `requestGeolocation`,
+  which would put it in `_currentGeo` and so into query logs — and is never saved (`saveLocation`,
+  localStorage, `assistantViews` all untouched); the component keeps it in memory 2 min to answer
+  another kind, the result 9 min. The nearest of each kind is computed in the browser from the static
+  station files (TRA without 臺北-環島, THSR, all 7 metro systems merged by name with their line
+  names, the bus 站位 file of the region; YouBike through `/api/youbike`, which gets the coordinates
+  but the model never does), within `NEARBY_MAX_M` (30 / 80 / 10 / 2 / 1.5 km). Only names, line names
+  and distances rounded to 10 m go to the server as `context.nearby` (≤ 10 min old, re-validated,
+  never nested in `others`); `answerLocally` answers from it before any tab rule (「最近的捷運站」 is
+  not a board question), so it costs one of the 10 questions; a follow-up goes to the model with a
+  「Nearby」 block and the guard grounds metres, km, walking minutes (m/75) and dock counts against it.
+  Denied, unsupported, timed out, declined and weather are fixed copy in the browser: no server call,
+  no quota. Far from everything says 「N 公里內沒有…」, unreadable data says so, accuracy > 500 m adds a
+  warning, and 我在哪 names the nearest stations only — never an address. When the tab (or another
+  tab's saved view) already lists nearby YouBike docks or bus stops and only that kind is asked
+  (`nearbyAnsweredByTabs`), the tab answers as before. **Weather is out of scope**: no data source.
 - Files: `src/lib/railAssistant.ts` (pure, shared by Function and tests), `railAssistantHttp.ts`
   (handler), `api/assistant.ts` (Vercel) and the mirrored `/api/assistant` route in `server.ts` —
   keep the two in sync. UI strings live in the component's lazily registered `assistant` i18n
