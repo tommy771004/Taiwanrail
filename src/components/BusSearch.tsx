@@ -47,6 +47,7 @@ import { taiwanDateString } from '../lib/taiwanDate';
 import BusMap, { type BusMapView, type BusPin } from './BusMap';
 import BusKeypad from './BusKeypad';
 import { useFillViewport } from '../lib/useFillViewport';
+import type { BusAssistantData, BusAssistantEta } from '../lib/busAssistant';
 
 const POLL_MS = 60_000;
 const IDLE_STOP_MS = 10 * 60_000;
@@ -309,9 +310,20 @@ function RoutePill({ name, small = false }: { name: string; small?: boolean }) {
 
 interface Props {
   geoCoords?: { lat: number; lon: number } | null;
+  /** AI 乘車助理：App 在發問時呼叫這個函式，讀畫面上的站牌、路線、常用或附近站位 */
+  assistantSource?: { current: (() => BusAssistantData | null) | null };
+  /** 路線鍵盤開關時通知 App：鍵盤蓋住畫面下方時，AI 助理啟動鈕先收起來 */
+  onKeypadOpenChange?: (open: boolean) => void;
 }
 
-export default function BusSearch({ geoCoords }: Props) {
+/** 畫面上的到站讀數 → 助理資料（照畫面規則，過期已經是 none） */
+function assistantEta(e: BusEta): BusAssistantEta {
+  if (e.kind === 'minutes') return { kind: 'minutes', min: e.minutes };
+  if (e.kind === 'scheduled') return { kind: 'scheduled', time: e.time };
+  return { kind: e.kind };
+}
+
+export default function BusSearch({ geoCoords, assistantSource, onKeypadOpenChange }: Props) {
   const { i18n } = useTranslation();
   const zh = i18n.language !== 'en';
   const S = zh ? ZH : EN;
@@ -583,6 +595,77 @@ export default function BusSearch({ geoCoords }: Props) {
   const etaOf = (routeUid: string, stopUids: readonly string[]): BusEta =>
     !etaIndex || etaExpired ? NO_ETA : etaFor(etaIndex, routeUid, stopUids);
 
+  // ── AI 乘車助理：讀畫面上的這一頁（發問時才呼叫，不另外查 TDX） ─────────
+  /** 路線頁畫面上選的方向（RoutePage 每次 render 寫進來） */
+  const routeDirRef = useRef(0);
+  useEffect(() => () => { if (assistantSource) assistantSource.current = null; }, [assistantSource]);
+  if (assistantSource) {
+    assistantSource.current = (): BusAssistantData | null => {
+      const current = eta && etaTarget && eta.key === etaTarget.key ? eta : null;
+      const etaState: BusAssistantData['etaState'] = etaExpired ? 'expired' : current?.status;
+      const asOf = etaIndex?.asOf ? clockOf(etaIndex.asOf) : '';
+      const base = { ...(asOf && { asOf }), ...(etaState && { etaState }) };
+      if (screen?.kind === 'place') {
+        const sides = placeSides(screen.place).map((side) => ({
+          ...(side.heading !== null && { heading: headingLabel(side.heading, zh) }),
+          rows: side.rows.map((row) => ({
+            route: routeName(row.route, zh),
+            toward: zh ? row.towardZh : row.towardEn || row.towardZh,
+            eta: assistantEta(etaOf(row.route.uid, row.stopUids)),
+          })),
+        }));
+        return { view: 'stop', ...base, stop: { name: placeName(screen.place, zh), sides } };
+      }
+      if (screen?.kind === 'route') {
+        const r = screen.route;
+        const dirs = routeDirections(r);
+        const pattern = dirs[Math.min(routeDirRef.current, dirs.length - 1)];
+        if (!pattern) return null;
+        const last = (p: BusPattern) => stationName(p.stops[p.stops.length - 1].station, zh);
+        const other = dirs.find((p) => p !== pattern);
+        return {
+          view: 'route',
+          ...base,
+          route: {
+            name: routeName(r, zh),
+            city: (zh ? busCityInfo(r.city)?.zh : busCityInfo(r.city)?.en) ?? r.city,
+            toward: last(pattern),
+            ...(other && { otherToward: last(other) }),
+            stops: pattern.stops.map((st) => ({
+              name: stationName(st.station, zh),
+              eta: assistantEta(etaOf(r.uid, [st.uid])),
+              ...(st.uid === screen.focusUid && { focus: true }),
+            })),
+          },
+        };
+      }
+      if (searching) return null;
+      if (view === 'list' && favRows.rows.length) {
+        return {
+          view: 'favs',
+          ...base,
+          favs: favRows.rows.map((x) => ({
+            route: routeName(x.route, zh),
+            toward: stationName(x.toward, zh),
+            ...(x.place && { stop: placeName(x.place, zh) }),
+            eta: assistantEta(etaOf(x.route.uid, x.fav.s)),
+          })),
+        };
+      }
+      if (network && nearby.list.length) {
+        return {
+          view: 'nearby',
+          nearby: nearby.list.slice(0, 8).map(({ place, distance }) => ({
+            name: placeName(place, zh),
+            distanceM: Math.round(distance),
+            routes: placeRouteNames(network, place).slice(0, 20),
+          })),
+        };
+      }
+      return null;
+    };
+  }
+
   // ── navigation ──────────────────────────────────────────────────────────
   const scrollTop = () => topRef.current?.scrollIntoView({ block: 'start', behavior: 'auto' });
   const openPlace = (place: BusPlace) => { setPad(false); setScreens((s) => [...s, { kind: 'place', place }]); scrollTop(); };
@@ -618,6 +701,8 @@ export default function BusSearch({ geoCoords }: Props) {
     setPad(true);
     revealForm();
   };
+  useEffect(() => { onKeypadOpenChange?.(pad); }, [pad, onKeypadOpenChange]);
+  useEffect(() => () => onKeypadOpenChange?.(false), [onKeypadOpenChange]);
   useEffect(() => {
     if (!pad) return;
     // A tap elsewhere closes it (a click, so scrolling the results under it does not).
@@ -715,6 +800,7 @@ export default function BusSearch({ geoCoords }: Props) {
           onBack={back} status={statusPill}
           etaOf={etaOf} arriving={etaIndex && !etaExpired ? etaIndex.arrivingStops : null}
           onStop={(place) => place && openPlace(place)}
+          dirRef={routeDirRef}
         />
         <p className="m-0 text-[11px] text-slate-500 dark:text-slate-400 text-center">{S.source}</p>
       </div>
@@ -1134,18 +1220,21 @@ function PlacePage({ S, zh, place, me, onBack, status, etaOf, isFav, onFav, onRo
   );
 }
 
-function RoutePage({ S, zh, route, focusUid, onBack, status, etaOf, arriving, onStop }: {
+function RoutePage({ S, zh, route, focusUid, onBack, status, etaOf, arriving, onStop, dirRef }: {
   S: Strings; zh: boolean; route: BusRoute; focusUid: string | null;
   onBack: () => void; status: ReactNode;
   etaOf: (routeUid: string, stopUids: readonly string[]) => BusEta;
   arriving: Set<string> | null;
   onStop: (place: BusPlace | null) => void;
+  /** 畫面上選的方向，給 AI 乘車助理讀 */
+  dirRef?: { current: number };
 }) {
   const dirs = useMemo(() => routeDirections(route), [route]);
   const initial = Math.max(0, focusUid ? dirs.findIndex((p) => p.stops.some((s) => s.uid === focusUid)) : 0);
   const [dirIdx, setDirIdx] = useState(initial);
   useEffect(() => { setDirIdx(initial); /* a new route or focus starts on its own direction */ }, [route.key, focusUid]); // eslint-disable-line react-hooks/exhaustive-deps
   const pattern = dirs[Math.min(dirIdx, dirs.length - 1)];
+  if (dirRef) dirRef.current = Math.min(dirIdx, dirs.length - 1);
   const focusRef = useRef<HTMLLIElement | null>(null);
   useEffect(() => {
     focusRef.current?.scrollIntoView({ block: 'center', behavior: 'auto' });

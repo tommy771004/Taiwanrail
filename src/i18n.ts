@@ -29,7 +29,8 @@ const resources = {
           "open": "問 AI",
           "openLabel": "開啟 AI 乘車助理，用你查到的時刻回答問題",
           "openLabelMetro": "開啟 AI 乘車助理，用畫面上的捷運資料回答問題",
-          "openLabelPlan": "開啟 AI 乘車助理，用你規劃到的路線回答問題"
+          "openLabelPlan": "開啟 AI 乘車助理，用你規劃到的路線回答問題",
+          "openLabelBus": "開啟 AI 乘車助理，用畫面上的公車到站時間回答問題"
         },
         "filters": {
           "time": "時間",
@@ -186,7 +187,8 @@ const resources = {
           "open": "Ask AI",
           "openLabel": "Open the AI riding assistant, which answers from the times you looked up",
           "openLabelMetro": "Open the AI riding assistant, which answers from the metro data on screen",
-          "openLabelPlan": "Open the AI riding assistant, which answers from the routes you planned"
+          "openLabelPlan": "Open the AI riding assistant, which answers from the routes you planned",
+          "openLabelBus": "Open the AI riding assistant, which answers from the bus arrival times on screen"
         },
         "filters": {
           "time": "Time",

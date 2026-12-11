@@ -754,8 +754,8 @@ are illustrative — the real files here are the ones below). Key consequences:
 
 ## AI 乘車助理 (`/api/assistant`)
 
-The 「問 AI」 button on the TRA/HSR, metro and 規劃 tabs opens `src/components/RailAssistant.tsx` (lazy,
-stays mounted once opened so the chat survives closing it; metro and 規劃 each have their own instance,
+The 「問 AI」 button on the TRA/HSR, metro, 公車 and 規劃 tabs opens `src/components/RailAssistant.tsx` (lazy,
+stays mounted once opened so the chat survives closing it; metro, 公車 and 規劃 each have their own instance,
 so the chats stay apart). It answers **only from what the rider has on screen**, modelled on the sibling
 RoamJellyWeb "Jelly" assistant:
 
@@ -814,6 +814,21 @@ RoamJellyWeb "Jelly" assistant:
   轉乘最少, 走多久. The guard uses the minutes check too, and also accepts differences between routes
   (「快 10 分鐘」「省 NT$20」), the minutes part of 「1 小時 15 分」, and 車次 found in a leg's line name.
   No train cards. `npm run test:plan-assistant` pins it.
+- **公車 tab** (`transport: 'bus'`, `src/lib/busAssistant.ts`, pure). `BusSearch` puts a reader in
+  App's `busAssistantSourceRef` the same way; it reads the page on screen and fetches nothing: a stop
+  page (each side's heading, every route × direction with its 往 terminus and ETA), a route page (the
+  direction shown — `RoutePage` writes it to `dirRef` — every stop's ETA, the stop the rider came
+  from, the other direction's terminus only), the 常用 list, or the nearby stops (names, metres,
+  route names; no ETAs). ETAs are the screen's: whole minutes, 進站中, 表定 HH:MM only from
+  `NextBusTime`, the three status texts, otherwise 無資料, plus the reading time and whether it is
+  stale (`'expired'` = cleared after 5 min, `'error'` = last refresh failed). Rule answers: N 還要多久
+  (route name matched from the screen, digits never run into digits: 「30」 is not 「307」), 哪班最快來,
+  這站有哪些公車, 還有車嗎 (only 末班車已過／今日未營運 count; there are no last-bus times), and on a
+  route page 「X 還要多久」 for a named or the focus stop. **There is no bus fare in the data**, so a
+  fare question gets fixed copy with no number and the guard blocks every amount; minutes (±1) and
+  HH:MM must come from the screen too, so 「每 10 分鐘一班」 is blocked. The launcher hides while the
+  route keypad is open (`onKeypadOpenChange`), because the keypad sits under it. No train cards.
+  `npm run test:bus-assistant` pins it.
 - Files: `src/lib/railAssistant.ts` (pure, shared by Function and tests), `railAssistantHttp.ts`
   (handler), `api/assistant.ts` (Vercel) and the mirrored `/api/assistant` route in `server.ts` —
   keep the two in sync. UI strings live in the component's lazily registered `assistant` i18n

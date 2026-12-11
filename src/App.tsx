@@ -64,6 +64,7 @@ import { buildAssistantContext } from './lib/railAssistantClient';
 import type { AssistantContext } from './lib/railAssistant';
 import type { MetroAssistantData } from './lib/metroAssistant';
 import type { PlanAssistantData } from './lib/planAssistant';
+import type { BusAssistantData } from './lib/busAssistant';
 
 // Only initialize socket.io on same-origin hosts that actually run the Node server.
 // Serverless hosts (Vercel, Netlify, GH Pages) don't support persistent sockets and
@@ -1782,6 +1783,18 @@ const sortFn = (a: DailyTimetableOD, b: DailyTimetableOD) => {
     recent: [],
     plan: planAssistantSourceRef.current?.() ?? undefined,
   }), [i18n]);
+  // 公車分頁：BusSearch 把「讀畫面上的站牌、路線、常用或附近站位」的函式放在這個 ref。
+  const busAssistantSourceRef = useRef<(() => BusAssistantData | null) | null>(null);
+  const getBusAssistantContext = useCallback((): AssistantContext => ({
+    lang: i18n.language === 'en' ? 'en' : 'zh-TW',
+    transport: 'bus',
+    outbound: [],
+    returnTrains: [],
+    recent: [],
+    bus: busAssistantSourceRef.current?.() ?? undefined,
+  }), [i18n]);
+  // 公車路線鍵盤蓋住畫面下方時，啟動鈕先收起來
+  const [busKeypadOpen, setBusKeypadOpen] = useState(false);
   const closeAssistant = useCallback(() => setAssistantOpen(false), []);
 
   const calculateDuration = (dep: string, arr: string) => {
@@ -2386,6 +2399,7 @@ const sortFn = (a: DailyTimetableOD, b: DailyTimetableOD) => {
           {/* 捷運另開一個對話，不和台鐵／高鐵的對話混在一起 */}
           <RailAssistant key="metro" open={assistantOpen && mainTab === 'metro'} onClose={closeAssistant} getContext={getMetroAssistantContext} transport="metro" />
           <RailAssistant key="plan" open={assistantOpen && mainTab === 'plan'} onClose={closeAssistant} getContext={getPlanAssistantContext} transport="plan" />
+          <RailAssistant key="bus" open={assistantOpen && mainTab === 'bus'} onClose={closeAssistant} getContext={getBusAssistantContext} transport="bus" />
         </React.Suspense>
       )}
 
@@ -2567,7 +2581,7 @@ const sortFn = (a: DailyTimetableOD, b: DailyTimetableOD) => {
           {/* 公車 tab: five cities' buses, map first (self-contained) */}
           {mainTab === 'bus' && (
             <React.Suspense fallback={<div className="py-12 text-center text-sm text-slate-500">{i18n.language === 'zh-TW' ? '載入公車查詢…' : 'Loading bus search…'}</div>}>
-              <BusSearch geoCoords={geoCoords} />
+              <BusSearch geoCoords={geoCoords} assistantSource={busAssistantSourceRef} onKeypadOpenChange={setBusKeypadOpen} />
             </React.Suspense>
           )}
 
@@ -4197,19 +4211,21 @@ const sortFn = (a: DailyTimetableOD, b: DailyTimetableOD) => {
           </p>
         </div>
       </footer>
-      {/* AI 乘車助理啟動鈕：台鐵／高鐵／捷運／規劃分頁；放左下，避開右下的進站提醒，
-          進站提醒展開時再往上讓位。 */}
-      {(isRailTab || mainTab === 'metro' || mainTab === 'plan') && !assistantOpen && (
+      {/* AI 乘車助理啟動鈕：台鐵／高鐵／捷運／公車／規劃分頁；放左下，避開右下的進站提醒，
+          進站提醒展開時再往上讓位。公車路線鍵盤打開時先收起來。 */}
+      {(isRailTab || mainTab === 'metro' || mainTab === 'plan' || (mainTab === 'bus' && !busKeypadOpen)) && !assistantOpen && (
         <button
           type="button"
           onClick={() => { setAssistantLoaded(true); setAssistantOpen(true); }}
-          aria-label={mainTab === 'metro' ? t('app.assistant.openLabelMetro') : mainTab === 'plan' ? t('app.assistant.openLabelPlan') : t('app.assistant.openLabel')}
+          aria-label={mainTab === 'metro' ? t('app.assistant.openLabelMetro') : mainTab === 'plan' ? t('app.assistant.openLabelPlan') : mainTab === 'bus' ? t('app.assistant.openLabelBus') : t('app.assistant.openLabel')}
           aria-haspopup="dialog"
           className={`fixed left-4 z-[85] flex items-center gap-1.5 min-h-11 pl-3 pr-4 rounded-full shadow-lg border text-sm font-bold text-white transition-[bottom,transform] duration-300 hover:scale-105 active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 ${
             mainTab === 'metro'
               ? 'bg-cyan-600 hover:bg-cyan-700 border-cyan-500/40 focus-visible:ring-cyan-500'
               : mainTab === 'plan'
               ? 'bg-emerald-600 hover:bg-emerald-700 border-emerald-500/40 focus-visible:ring-emerald-500'
+              : mainTab === 'bus'
+              ? 'bg-violet-600 hover:bg-violet-700 border-violet-500/40 focus-visible:ring-violet-500'
               : transportType === 'hsr'
               ? 'bg-orange-600 hover:bg-orange-700 border-orange-500/40 focus-visible:ring-orange-500'
               : 'bg-blue-600 hover:bg-blue-700 border-blue-500/40 focus-visible:ring-blue-500'
