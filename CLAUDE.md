@@ -776,11 +776,24 @@ search results**, modelled on the sibling RoamJellyWeb "Jelly" assistant:
 - **Gate + limits.** Same Gate ticket as the other live gateways (`denyUnlessLiveGatewayAllowed`),
   plus 8 questions／client／minute (`railAssistantHttp.ts`), 300-char questions, 8 history turns,
   15 s model budget (`vercel.json` gives the Function `maxDuration: 30`).
+- **10 questions per device per Taipei day, without accounts** (`src/lib/assistantQuota.ts`). The
+  device is a random id in a signed HttpOnly cookie `tr_ai_device` (HMAC with the gate secret,
+  `Path=/api/assistant`, 1 year); the count lives server-side in `assistant_usage`
+  (`db/assistant_usage.sql`, `DATABASE_URL`) via one upsert-if-under-limit, so editing the cookie
+  cannot reset it and a forged id is ignored. A second, looser key — 60/day per hashed IP — only
+  catches cookie clearing; it is loose because of carrier NAT, and a device question it refuses is
+  given back. Every valid question counts, rule answers included; empty/over-long ones do not. The
+  429 carries `error: 'daily_limit'` and fixed copy, before any model call; each 200 carries
+  `quota: {limit, remaining}`, which the panel shows and uses to disable input at 0. No DB, a missing
+  table or a 1.5 s timeout falls back to per-instance memory (fails open). This is a speed bump, not
+  identity: a new browser, incognito or cleared cookies get a new device quota and a new network a
+  new IP quota (each still needs a fresh proof-of-work ticket). Only login can make it one per person.
 - Files: `src/lib/railAssistant.ts` (pure, shared by Function and tests), `railAssistantHttp.ts`
   (handler), `api/assistant.ts` (Vercel) and the mirrored `/api/assistant` route in `server.ts` —
   keep the two in sync. UI strings live in the component's lazily registered `assistant` i18n
   namespace; only the launcher label is in `src/i18n.ts`. `npm run test:rail-assistant` pins the
-  boundary, guard, gate and rate limit.
+  boundary, guard, gate, rate limit and daily quota; `npm run test:db-schema` pins
+  `assistant_usage` against its INSERT.
 
 ## Environment variables (`.env.example`)
 

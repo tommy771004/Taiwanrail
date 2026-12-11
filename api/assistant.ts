@@ -9,6 +9,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { resolveGateSecret } from '../src/lib/gateSecret.js';
 import { runRailAssistantHttp } from '../src/lib/railAssistantHttp.js';
+import { assistantQuotaStoreFromEnv } from '../src/lib/assistantQuota.js';
 
 function header(req: VercelRequest, name: string): string {
   const v = req.headers[name];
@@ -37,7 +38,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       clientKey: clientIp(req),
       body: req.body,
     },
-    { gateSecret: resolveGateSecret(), apiKey: process.env.OPENROUTER_API_KEY },
+    { gateSecret: resolveGateSecret(), apiKey: process.env.OPENROUTER_API_KEY, quota: assistantQuotaStoreFromEnv() },
   );
   for (const [name, value] of Object.entries(result.headers)) res.setHeader(name, value);
   if (result.status === 204) return res.status(204).end();

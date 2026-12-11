@@ -58,6 +58,7 @@ const CASES = [
   { table: 'query_logs', ddl: 'db/query_logs.sql', fn: 'api/log.ts' },
   { table: 'feedbacks', ddl: 'db/feedbacks.sql', fn: 'api/feedback.ts' },
   { table: 'honeypot_hits', ddl: 'db/honeypot_hits.sql', fn: 'src/lib/honeypotStore.ts' },
+  { table: 'assistant_usage', ddl: 'db/assistant_usage.sql', fn: 'src/lib/assistantQuota.ts' },
 ];
 
 for (const { table, ddl, fn } of CASES) {

@@ -1,6 +1,7 @@
 /**
  * AI 乘車助理（src/lib/railAssistant.ts、railAssistantHttp.ts）的邊界：
- * 只用查詢結果回答、不讓模型編出時刻／票價／車次、範圍外固定回覆、需要入場券、會限流。
+ * 只用查詢結果回答、不讓模型編出時刻／票價／車次、範圍外固定回覆、需要入場券、會限流、
+ * 每個裝置每天最多 ASSISTANT_DAILY_LIMIT 則。
  * 模型一律用假的 callModel，不打真的 OpenRouter。
  */
 import assert from 'node:assert/strict';
@@ -24,6 +25,15 @@ import {
   type AssistantHttpRequest,
 } from '../src/lib/railAssistantHttp.ts';
 import { GATE_COOKIE_NAME, mintClaims, signGateTicket } from '../src/lib/gateTicketCrypto.ts';
+import {
+  ASSISTANT_DAILY_IP_LIMIT,
+  ASSISTANT_DAILY_LIMIT,
+  ASSISTANT_DEVICE_COOKIE,
+  buildDeviceCookie,
+  createAssistantQuotaStore,
+  readDeviceId,
+  type QuotaSql,
+} from '../src/lib/assistantQuota.ts';
 
 // 2026-12-11 10:00 台北
 const NOW = new Date('2026-12-11T02:00:00Z');
@@ -230,4 +240,131 @@ test('http: each client is rate limited', async () => {
   assert.equal(limited.status, 429);
   const other = await runRailAssistantHttp(request({ message: '下一班幾點？', context: ctx() }, 'k-other'), opts);
   assert.equal(other.status, 200);
+});
+
+/* ─────────────────────────── 每天的上限 ─────────────────────────── */
+
+/** 入場券和它的 jti cookie 要同一份 claims，再加上裝置 cookie。 */
+function ticketWith(device: string, now: Date = NOW): Partial<AssistantHttpRequest> {
+  const claims = mintClaims(now.getTime());
+  return { cookieHeader: `${GATE_COOKIE_NAME}=${claims.jti}; ${device}`, ticketHeader: signGateTicket(claims, SECRET) };
+}
+
+function deviceCookieFrom(res: { headers: Record<string, string> }): string {
+  const set = res.headers['Set-Cookie'] || '';
+  return set.split(';')[0];
+}
+
+test('quota: device cookie is signed; a forged or tampered one is ignored', () => {
+  const cookie = buildDeviceCookie('abcdefghijklmnop1234', SECRET, true);
+  assert.match(cookie, /HttpOnly/);
+  assert.match(cookie, /Secure/);
+  assert.match(cookie, /SameSite=Lax/);
+  const pair = cookie.split(';')[0];
+  assert.equal(readDeviceId(`a=b; ${pair}`, SECRET), 'abcdefghijklmnop1234');
+  assert.equal(readDeviceId(pair, 'another-secret-0123456789abcdef'), null, 'signed with another secret');
+  assert.equal(readDeviceId(pair.replace('abcdefghijklmnop1234', 'zzzzzzzzzzzzzzzz1234'), SECRET), null, 'id swapped');
+  assert.equal(readDeviceId(`${ASSISTANT_DEVICE_COOKIE}=abcdefghijklmnop1234`, SECRET), null, 'unsigned');
+  assert.equal(readDeviceId('', SECRET), null);
+});
+
+test('quota: the 11th question of the day is refused, every question counts, tomorrow resets', async () => {
+  const quota = createAssistantQuotaStore({ sql: null });
+  const opts = { gateSecret: SECRET, now: NOW, quota };
+  resetAssistantRateLimitForTests();
+  const first = await runRailAssistantHttp(request({ message: '下一班幾點？', context: ctx() }, 'k-day'), opts);
+  assert.equal(first.status, 200);
+  const device = deviceCookieFrom(first);
+  assert.ok(device.startsWith(`${ASSISTANT_DEVICE_COOKIE}=`), 'first question sets the device cookie');
+  assert.deepEqual((first.body as any).quota, { limit: ASSISTANT_DAILY_LIMIT, remaining: ASSISTANT_DAILY_LIMIT - 1 });
+
+  const withDevice = (now: Date) => request({ message: '下一班幾點？', context: ctx() }, 'k-day', ticketWith(device, now));
+  for (let i = 2; i <= ASSISTANT_DAILY_LIMIT; i++) {
+    resetAssistantRateLimitForTests();
+    const res = await runRailAssistantHttp(withDevice(NOW), opts);
+    assert.equal(res.status, 200, `question ${i}`);
+    assert.equal(res.headers['Set-Cookie'], undefined, 'a known device gets no new cookie');
+    assert.equal((res.body as any).quota.remaining, ASSISTANT_DAILY_LIMIT - i);
+  }
+  resetAssistantRateLimitForTests();
+  const over = await runRailAssistantHttp(withDevice(NOW), opts);
+  assert.equal(over.status, 429);
+  assert.equal((over.body as any).error, 'daily_limit');
+  assert.equal((over.body as any).reply.text, assistantCopy('zh-TW').dailyLimit);
+  assert.deepEqual((over.body as any).quota, { limit: ASSISTANT_DAILY_LIMIT, remaining: 0 });
+
+  // 台北 12/12 0:00 之後重算
+  const tomorrow = new Date('2026-12-11T16:05:00Z');
+  resetAssistantRateLimitForTests();
+  const next = await runRailAssistantHttp(
+    request({ message: '下一班幾點？', context: ctx() }, 'k-day', ticketWith(device, tomorrow)),
+    { ...opts, now: tomorrow },
+  );
+  assert.equal(next.status, 200);
+  assert.equal((next.body as any).quota.remaining, ASSISTANT_DAILY_LIMIT - 1);
+});
+
+test('quota: refused before the model; validation errors do not use a question', async () => {
+  const quota = createAssistantQuotaStore({ sql: null });
+  let called = 0;
+  const opts = { gateSecret: SECRET, now: NOW, quota, callModel: async () => { called++; return '{"scope":"rail","text":"好的"}'; } };
+  resetAssistantRateLimitForTests();
+  const empty = await runRailAssistantHttp(request({ message: ' ', context: ctx() }, 'k-noop'), opts);
+  assert.equal(empty.status, 400);
+  assert.equal(empty.headers['Set-Cookie'], undefined, 'an empty message does not start a quota');
+  const id = 'devfull0123456789';
+  for (let i = 0; i < ASSISTANT_DAILY_LIMIT; i++) await quota.consume({ day: '2026-12-11', deviceKey: id, addressKey: null });
+  const res = await runRailAssistantHttp(
+    request({ message: '自強號和區間車差在哪？', context: ctx() }, 'k-noop', ticketWith(buildDeviceCookie(id, SECRET, true).split(';')[0])),
+    opts,
+  );
+  assert.equal(res.status, 429);
+  assert.equal(called, 0, 'a refused question never reaches the model');
+});
+
+test('quota: the address limit is looser and gives the device its question back', async () => {
+  const quota = createAssistantQuotaStore({ sql: null });
+  const day = '2026-12-11';
+  for (let i = 0; i < ASSISTANT_DAILY_IP_LIMIT; i++) {
+    const d = await quota.consume({ day, deviceKey: `phone-${Math.floor(i / ASSISTANT_DAILY_LIMIT)}`, addressKey: 'shared-nat' });
+    assert.equal(d.allowed, true, `address question ${i + 1}`);
+  }
+  const blocked = await quota.consume({ day, deviceKey: 'phone-new', addressKey: 'shared-nat' });
+  assert.equal(blocked.allowed, false);
+  assert.equal(blocked.reason, 'address');
+  assert.equal(blocked.remaining, ASSISTANT_DAILY_LIMIT, 'the device question was refunded');
+  const elsewhere = await quota.consume({ day, deviceKey: 'phone-new', addressKey: 'home-wifi' });
+  assert.equal(elsewhere.remaining, ASSISTANT_DAILY_LIMIT - 1);
+});
+
+test('quota: database counter is used when it answers; a failing database falls back to memory', async () => {
+  const rows = new Map<string, number>();
+  const sql: QuotaSql = async (strings, ...values) => {
+    const text = strings.join('?');
+    if (text.includes('INSERT INTO assistant_usage')) {
+      const [day, kind, key, limit] = values as [string, string, string, number];
+      const k = `${day}|${kind}|${key}`;
+      const used = rows.get(k) ?? 0;
+      if (rows.has(k) && used >= limit) return [];
+      rows.set(k, used + 1);
+      return [{ questions: used + 1 }];
+    }
+    if (text.includes('UPDATE assistant_usage')) {
+      const [day, kind, key] = values as [string, string, string];
+      const k = `${day}|${kind}|${key}`;
+      if ((rows.get(k) ?? 0) > 0) rows.set(k, (rows.get(k) ?? 0) - 1);
+      return [];
+    }
+    throw new Error(`unexpected SQL: ${text}`);
+  };
+  const store = createAssistantQuotaStore({ sql });
+  const day = '2026-12-11';
+  for (let i = 0; i < ASSISTANT_DAILY_LIMIT; i++) assert.equal((await store.consume({ day, deviceKey: 'db-dev', addressKey: 'db-ip' })).allowed, true);
+  assert.equal((await store.consume({ day, deviceKey: 'db-dev', addressKey: 'db-ip' })).allowed, false);
+  assert.equal(rows.get(`${day}|device|db-dev`), ASSISTANT_DAILY_LIMIT);
+
+  const broken = createAssistantQuotaStore({ sql: async () => { throw new Error('relation "assistant_usage" does not exist'); } });
+  const d = await broken.consume({ day, deviceKey: 'mem-dev', addressKey: 'mem-ip' });
+  assert.equal(d.allowed, true);
+  assert.equal(d.remaining, ASSISTANT_DAILY_LIMIT - 1);
 });
