@@ -8,6 +8,7 @@
  */
 import { denyUnlessLiveGatewayAllowed } from './liveGatewayGuard.js';
 import { fetchOpenRouterWithFallback, type OpenRouterMessage } from './openrouterClient.js';
+import { buildDeviceCookie, hashAddress, newDeviceId, readDeviceId, type AssistantQuotaStore } from './assistantQuota.js';
 import {
   MAX_MESSAGE_CHARS,
   answerLocally,
@@ -16,6 +17,7 @@ import {
   interpretModelReply,
   sanitizeAssistantContext,
   sanitizeHistory,
+  taipeiNow,
   type AssistantReply,
 } from './railAssistant.js';
 
@@ -62,6 +64,8 @@ export interface AssistantHttpOptions {
   now?: Date;
   /** 測試用：取代真正的模型呼叫 */
   callModel?: (messages: OpenRouterMessage[]) => Promise<string>;
+  /** 每人每天的提問上限（assistantQuota.ts）；不給就不限每日次數（只有測試這樣用） */
+  quota?: AssistantQuotaStore;
 }
 
 export interface AssistantHttpResponse {
@@ -122,10 +126,34 @@ export async function runRailAssistantHttp(
   const history = sanitizeHistory(body.history);
   const now = options.now ?? new Date();
 
+  // 每人每天的上限：每則有效的提問都算一次（規則直接回答的也算）。
+  let quotaBody: { limit: number; remaining: number } | undefined;
+  const headers: Record<string, string> = { ...baseHeaders };
+  if (options.quota) {
+    let deviceId = readDeviceId(req.cookieHeader, options.gateSecret);
+    if (!deviceId) {
+      deviceId = newDeviceId();
+      const secure = req.origin.startsWith('https://') || !/^(localhost|127\.0\.0\.1)(:|$)/.test(req.requestHost);
+      headers['Set-Cookie'] = buildDeviceCookie(deviceId, options.gateSecret, secure);
+    }
+    const decision = await options.quota.consume({
+      day: taipeiNow(now).date,
+      deviceKey: deviceId,
+      addressKey: hashAddress(req.clientKey, options.gateSecret),
+    });
+    quotaBody = { limit: decision.limit, remaining: decision.remaining };
+    if (!decision.allowed) {
+      const text = decision.reason === 'address' ? copy.addressLimit : copy.dailyLimit;
+      const reply: AssistantReply = { text, scope: 'rail', trains: [], source: 'local' };
+      console.info(JSON.stringify({ event: 'assistant.daily_limit', reason: decision.reason }));
+      return { status: 429, body: { error: 'daily_limit', reply, quota: quotaBody }, headers };
+    }
+  }
+
   const local = answerLocally(message, ctx, now);
   if (local) {
     console.info(JSON.stringify({ event: 'assistant.reply', source: 'local' }));
-    return { status: 200, body: { reply: local }, headers: baseHeaders };
+    return { status: 200, body: { reply: local, quota: quotaBody }, headers };
   }
 
   const call = options.callModel ?? (options.apiKey
@@ -133,7 +161,7 @@ export async function runRailAssistantHttp(
     : undefined);
   if (!call) {
     const reply: AssistantReply = { text: copy.unavailable, scope: 'rail', trains: [], source: 'fallback' };
-    return { status: 200, body: { reply }, headers: baseHeaders };
+    return { status: 200, body: { reply, quota: quotaBody }, headers };
   }
 
   const messages: OpenRouterMessage[] = [
@@ -147,11 +175,11 @@ export async function runRailAssistantHttp(
     const raw = await call(messages);
     const reply = interpretModelReply(raw, ctx, now, userText);
     console.info(JSON.stringify({ event: 'assistant.reply', source: reply.source, scope: reply.scope }));
-    return { status: 200, body: { reply }, headers: baseHeaders };
+    return { status: 200, body: { reply, quota: quotaBody }, headers };
   } catch (error: any) {
     const busy = error?.message === 'ALL_MODELS_RATE_LIMITED' || error?.message === 'AI_TIME_BUDGET_EXCEEDED';
     console.warn(`[assistant] model failed: ${busy ? error.message : 'error'}`);
     const reply: AssistantReply = { text: copy.failed, scope: 'rail', trains: [], source: 'fallback' };
-    return { status: 200, body: { reply, busy }, headers: baseHeaders };
+    return { status: 200, body: { reply, busy, quota: quotaBody }, headers };
   }
 }

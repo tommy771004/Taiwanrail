@@ -97,6 +97,8 @@ const COPY = {
     failed: '我這次沒能順利回答，請再問一次，或換個說法。',
     unavailable: 'AI 回答目前暫停，這類問題我先答不了。下一班、首班、末班、最快、最便宜這類問題仍然可以問。',
     tooLong: `問題請在 ${MAX_MESSAGE_CHARS} 字以內。`,
+    dailyLimit: '今天的提問次數已經用完了，明天（台灣時間 0 點後）可以再問。班次資訊還是可以直接看下方的列表。',
+    addressLimit: '今天從這個網路發出的提問太多，先暫停一下，明天可以再問。班次資訊還是可以直接看下方的列表。',
   },
   en: {
     outside: "I'm this site's riding helper. I only answer questions about taking TRA and THSR trains and about the trains you looked up here, so I can't help with that one. Want to ask about the trains you just searched?",
@@ -107,6 +109,8 @@ const COPY = {
     failed: "I couldn't answer that just now. Please ask again or rephrase.",
     unavailable: 'AI answers are paused right now, so I can\'t answer that one. You can still ask about the next, first, last, fastest or cheapest train.',
     tooLong: `Please keep your question under ${MAX_MESSAGE_CHARS} characters.`,
+    dailyLimit: "You've used today's questions. You can ask again tomorrow (after midnight Taiwan time). The train list below still has every time.",
+    addressLimit: 'Too many questions came from this network today, so questions are paused until tomorrow. The train list below still has every time.',
   },
 } as const;
 
