@@ -24,6 +24,7 @@ import { useQueryThrottle } from '../hooks/useQueryThrottle';
 import { serviceDateForStationTime } from '../lib/stationFootfall';
 import { taiwanDateString } from '../lib/taiwanDate';
 import type { IpLocation } from '../lib/ipLocation';
+import type { MetroAssistantData, MetroAssistantDirection } from '../lib/metroAssistant';
 
 interface MetroSearchProps {
   language: string;
@@ -33,6 +34,11 @@ interface MetroSearchProps {
   onResultsActiveChange?: (active: boolean) => void;
   /** Fired when a search is initiated (used to collapse the search card). */
   onSearch?: () => void;
+  /**
+   * AI 乘車助理：MetroSearch 在這裡放一個函式，App 在使用者發問時呼叫，
+   * 拿到「當下」畫面上的到站看板或站到站結果（只讀，不另外抓資料）。卸載時清成 null。
+   */
+  assistantSource?: { current: (() => MetroAssistantData | null) | null };
 }
 
 function findNearestMetro(lat: number, lon: number, stations: MetroStation[], maxKm = 50): MetroStation | null {
@@ -112,7 +118,7 @@ interface PinnedRoute {
   destNameEn: string;
 }
 
-export default function MetroSearch({ language, geoCoords, ipLocation = null, onResultsActiveChange, onSearch }: MetroSearchProps) {
+export default function MetroSearch({ language, geoCoords, ipLocation = null, onResultsActiveChange, onSearch, assistantSource }: MetroSearchProps) {
   const zh = language === 'zh-TW';
   const L = (z: string, e: string) => (zh ? z : e);
   const metroFootfallBaseDate = taiwanDateString();
@@ -900,6 +906,9 @@ export default function MetroSearch({ language, geoCoords, ipLocation = null, on
     }
   };
 
+  // 離開捷運分頁時，助理就不再拿到這裡的資料
+  useEffect(() => () => { if (assistantSource) assistantSource.current = null; }, [assistantSource]);
+
   useEffect(() => {
     // The board always occupies the results area, so the hero compacts as it does for results.
     onResultsActiveChange?.(metroMode === 'board' || Boolean(hasSearched && !loading && !error));
@@ -1381,6 +1390,103 @@ export default function MetroSearch({ language, geoCoords, ipLocation = null, on
         `No timetable data for ${untimedLineNames}; showing the route and approximate ride times. Take the next train on site.${untimedHeadwayText}`)
     : L('目前沒有可顯示的班次時刻，先顯示乘車站點順序。', 'No displayable departures right now; showing the ride stop sequence.');
   const routeRideStopCount = route?.legs.reduce((sum, leg) => sum + Math.max(0, leg.stopNames.length - 1), 0) ?? 0;
+
+  /**
+   * AI 乘車助理看的資料：只有畫面上正在顯示的那一份（看板或站到站結果），
+   * 時間、分鐘、票價照畫面上的數字，不另外算或補。發問時才呼叫，所以分鐘數是當下的。
+   */
+  const buildAssistantData = (): MetroAssistantData | null => {
+    const sys = METRO_SYSTEMS.find((x) => x.code === system);
+    if (!sys) return null;
+    const data: MetroAssistantData = { system: zh ? sys.zh : sys.en, mode: metroMode, alerts: [] };
+    const alertTitles = (list: MetroAlert[]) => list.map((a) => a.title).filter(Boolean).slice(0, 3);
+    if (metroMode === 'board') {
+      data.alerts = alertTitles(boardFeed.alerts);
+      const station = getStationName(originStation);
+      if (!station || boardLines.length === 0) return data;
+      data.board = {
+        station,
+        lines: boardLines.map((l) => ({
+          line: l.label,
+          directions: l.directions.map((d): MetroAssistantDirection => {
+            const names = d.terminusNames.map((n) => biName(n, zh)).filter(Boolean);
+            const trains = (d.upcoming.length ? d.upcoming : [d.next, d.following].filter((t): t is NonNullable<typeof t> => t !== null))
+              .slice(0, 4)
+              .map((t) => ({ minutes: t.minutes, live: t.live, ...(!!t.time && !t.live && { time: t.time }) }));
+            return {
+              heading: zh ? `往 ${names.join('／')}` : `to ${names.join(' / ')}`,
+              ...(!!d.platform && { platform: d.platform }),
+              ...(d.isLineEnd && { lineEnd: true }),
+              ...(d.noService && { noService: true }),
+              trains,
+              ...(!!d.firstTrain && { first: d.firstTrain }),
+              ...(!!d.lastTrain && { last: d.lastTrain }),
+              ...(d.typicalCrowd && { crowd: { level: d.typicalCrowd.level, hour: d.typicalCrowd.hour } }),
+            };
+          }),
+        })),
+      };
+      return data;
+    }
+    data.alerts = alertTitles(alerts);
+    if (!hasSearched || loading || error || !originStation || !destStation) return data;
+    const minutesOf = (sec: number) => Math.ceil(sec / 60);
+    const trip: NonNullable<MetroAssistantData['trip']> = {
+      origin: getStationName(originStation),
+      destination: getStationName(destStation),
+      fares: fareList.map((f) => ({ label: fareLabel(f), price: f.price })),
+      legs: [],
+      transfers: [],
+      departures: [],
+      headways: [],
+      ...(untimedLineIds.length > 0 && { untimed: true }),
+      ...(!!originPlatform && { platform: originPlatform }),
+    };
+    for (const id of untimedLineIds) {
+      const h = metroHeadwayAt(untimedFrequency, id, taipeiNow.weekday, taipeiNow.nowMin);
+      if (h) trip.headways.push({ line: lineLabel(id), minMin: h.minMins, maxMin: h.maxMins });
+    }
+    if (journey) {
+      trip.travelMin = minutesOf(journey.travelTimeSec);
+      trip.legs.push({
+        line: lineLabel(lineStyleOf(journey.stopIds).code),
+        from: journey.stopNames[0] ?? trip.origin,
+        to: journey.stopNames[journey.stopNames.length - 1] ?? trip.destination,
+        stops: sameLineRideStopCount,
+        rideMin: minutesOf(journey.travelTimeSec),
+      });
+      trip.departures = departures.map((d) => ({ dep: d.departureTime, arr: d.arrivalTime, heading: d.destName }));
+    } else if (route) {
+      trip.travelMin = minutesOf(route.totalTimeSec);
+      trip.legs = route.legs.map((leg) => ({
+        line: lineLabel(lineStyleOf(leg.stopIds).code),
+        from: leg.fromName,
+        to: leg.toName,
+        stops: Math.max(0, leg.stopNames.length - 1),
+        rideMin: minutesOf(leg.rideTimeSec),
+      }));
+      trip.transfers = route.transfers.map((x) => ({
+        station: x.stationName,
+        ...(x.sameLine ? { sameLine: true } : { walkMin: minutesOf(x.transferTimeSec) }),
+      }));
+      trip.departures = routeDepartures.map((rd) => ({
+        dep: rd.departureTime,
+        ...(!!rd.arrivalTime && { arr: rd.arrivalTime }),
+        heading: rd.legs[0]?.destName,
+        legs: rd.legs.map((l) => ({
+          ...(!!l.departureTime && { dep: l.departureTime }),
+          ...(!!l.arrivalTime && { arr: l.arrivalTime }),
+          heading: l.destName,
+          waitMin: Math.round(l.waitSec / 60),
+        })),
+      }));
+    } else {
+      trip.noRoute = true;
+    }
+    data.trip = trip;
+    return data;
+  };
+  if (assistantSource) assistantSource.current = buildAssistantData;
 
   /**
    * Per-leg stop diagram for a transfer route. With a scheduled run (`rd`)

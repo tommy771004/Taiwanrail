@@ -62,6 +62,7 @@ import { serviceDateForStationTime } from './lib/stationFootfall';
 import { taiwanDateString, taiwanWeekdayIndex } from './lib/taiwanDate';
 import { buildAssistantContext } from './lib/railAssistantClient';
 import type { AssistantContext } from './lib/railAssistant';
+import type { MetroAssistantData } from './lib/metroAssistant';
 
 // Only initialize socket.io on same-origin hosts that actually run the Node server.
 // Serverless hosts (Vercel, Netlify, GH Pages) don't support persistent sockets and
@@ -1760,6 +1761,16 @@ const sortFn = (a: DailyTimetableOD, b: DailyTimetableOD) => {
     });
   };
   const getAssistantContext = useCallback((): AssistantContext => assistantContextRef.current!(), []);
+  // 捷運分頁：MetroSearch 把「讀畫面上的看板或站到站結果」的函式放在這個 ref。
+  const metroAssistantSourceRef = useRef<(() => MetroAssistantData | null) | null>(null);
+  const getMetroAssistantContext = useCallback((): AssistantContext => ({
+    lang: i18n.language === 'en' ? 'en' : 'zh-TW',
+    transport: 'metro',
+    outbound: [],
+    returnTrains: [],
+    recent: [],
+    metro: metroAssistantSourceRef.current?.() ?? undefined,
+  }), [i18n]);
   const closeAssistant = useCallback(() => setAssistantOpen(false), []);
 
   const calculateDuration = (dep: string, arr: string) => {
@@ -2360,7 +2371,9 @@ const sortFn = (a: DailyTimetableOD, b: DailyTimetableOD) => {
       )}
       {assistantLoaded && (
         <React.Suspense fallback={null}>
-          <RailAssistant open={assistantOpen && isRailTab} onClose={closeAssistant} getContext={getAssistantContext} transport={transportType} />
+          <RailAssistant key="rail" open={assistantOpen && isRailTab} onClose={closeAssistant} getContext={getAssistantContext} transport={transportType} />
+          {/* 捷運另開一個對話，不和台鐵／高鐵的對話混在一起 */}
+          <RailAssistant key="metro" open={assistantOpen && mainTab === 'metro'} onClose={closeAssistant} getContext={getMetroAssistantContext} transport="metro" />
         </React.Suspense>
       )}
 
@@ -2556,7 +2569,7 @@ const sortFn = (a: DailyTimetableOD, b: DailyTimetableOD) => {
           {/* 捷運 tab: metro search renders inline (self-contained, TRA-style) */}
           {mainTab === 'metro' && (
             <React.Suspense fallback={<div className="py-12 text-center text-sm text-slate-500">{i18n.language === 'zh-TW' ? '載入捷運查詢…' : 'Loading metro search…'}</div>}>
-              <MetroSearch language={i18n.language} geoCoords={geoCoords} ipLocation={ipLocation} onResultsActiveChange={setMetroResultsActive} onSearch={() => setIsSearchCollapsed(true)} />
+              <MetroSearch language={i18n.language} geoCoords={geoCoords} ipLocation={ipLocation} onResultsActiveChange={setMetroResultsActive} onSearch={() => setIsSearchCollapsed(true)} assistantSource={metroAssistantSourceRef} />
             </React.Suspense>
           )}
 
@@ -4172,16 +4185,18 @@ const sortFn = (a: DailyTimetableOD, b: DailyTimetableOD) => {
           </p>
         </div>
       </footer>
-      {/* AI 乘車助理啟動鈕：只在台鐵／高鐵分頁；放左下，避開右下的進站提醒，
+      {/* AI 乘車助理啟動鈕：台鐵／高鐵／捷運分頁；放左下，避開右下的進站提醒，
           進站提醒展開時再往上讓位。 */}
-      {isRailTab && !assistantOpen && (
+      {(isRailTab || mainTab === 'metro') && !assistantOpen && (
         <button
           type="button"
           onClick={() => { setAssistantLoaded(true); setAssistantOpen(true); }}
-          aria-label={t('app.assistant.openLabel')}
+          aria-label={mainTab === 'metro' ? t('app.assistant.openLabelMetro') : t('app.assistant.openLabel')}
           aria-haspopup="dialog"
           className={`fixed left-4 z-[85] flex items-center gap-1.5 min-h-11 pl-3 pr-4 rounded-full shadow-lg border text-sm font-bold text-white transition-[bottom,transform] duration-300 hover:scale-105 active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 ${
-            transportType === 'hsr'
+            mainTab === 'metro'
+              ? 'bg-cyan-600 hover:bg-cyan-700 border-cyan-500/40 focus-visible:ring-cyan-500'
+              : transportType === 'hsr'
               ? 'bg-orange-600 hover:bg-orange-700 border-orange-500/40 focus-visible:ring-orange-500'
               : 'bg-blue-600 hover:bg-blue-700 border-blue-500/40 focus-visible:ring-blue-500'
           } ${approachingInfo && !isApproachingCollapsed ? 'bottom-[calc(var(--tabbar-space)+11rem)]' : 'bottom-[calc(var(--tabbar-space)+0.5rem)]'}`}

@@ -116,7 +116,7 @@ export async function runRailAssistantHttp(
 
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
   const ctx = sanitizeAssistantContext(body.context);
-  const copy = assistantCopy(ctx.lang);
+  const copy = assistantCopy(ctx.lang, ctx.transport);
   const message = typeof body.message === 'string' ? body.message.trim() : '';
   if (!message) return { status: 400, body: { error: 'message is required' }, headers: baseHeaders };
   if (message.length > MAX_MESSAGE_CHARS) {
