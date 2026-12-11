@@ -15,6 +15,7 @@ import { resolveGateSecret } from './src/lib/gateSecret';
 import { TRAP_PATH_RE, classifyTrapPath, runTrapHttp } from './src/lib/honeypot';
 import { honeypotStoreFromEnv } from './src/lib/honeypotStore';
 import { IP_GEO_CACHE_CONTROL, ipLocationFromHeaders } from './src/lib/ipLocation';
+import { runRailAssistantHttp } from './src/lib/railAssistantHttp';
 import { allowTransformedInlineScripts } from './scripts/csp-inline-hashes.mjs';
 
 dotenv.config();
@@ -137,6 +138,30 @@ async function startServer() {
     });
     if (!loc) return res.status(204).end();
     return res.json(loc);
+  });
+
+  // Mirrors api/assistant.ts (AI 助理). OPENROUTER_API_KEY comes from .env via dotenv.
+  app.all('/api/assistant', express.json({ limit: '64kb' }), async (req, res) => {
+    const result = await runRailAssistantHttp(
+      {
+        method: req.method || 'GET',
+        origin: (req.headers.origin as string) || '',
+        requestHost: (req.headers.host as string) || `localhost:${PORT}`,
+        authorization: (req.headers.authorization as string) || '',
+        cookieHeader: (req.headers.cookie as string) || '',
+        ticketHeader: (req.headers['x-gate-ticket'] as string) || '',
+        clientKey: clientKeyFrom(req),
+        body: req.body,
+      },
+      { gateSecret: resolveGateSecret(), apiKey: process.env.OPENROUTER_API_KEY },
+    );
+    for (const [name, value] of Object.entries(result.headers)) {
+      res.setHeader(name, value);
+    }
+    if (result.status === 204) {
+      return res.status(204).end();
+    }
+    return res.status(result.status).json(result.body);
   });
 
   app.all('/api/tdx/*', async (req, res) => {

@@ -60,6 +60,8 @@ import { requestGeolocation, findNearestStation, getGeoPref, setGeoPref, isGeoSu
 import { getIpLocation, type IpLocation } from './lib/ipLocation';
 import { serviceDateForStationTime } from './lib/stationFootfall';
 import { taiwanDateString, taiwanWeekdayIndex } from './lib/taiwanDate';
+import { buildAssistantContext } from './lib/railAssistantClient';
+import type { AssistantContext } from './lib/railAssistant';
 
 // Only initialize socket.io on same-origin hosts that actually run the Node server.
 // Serverless hosts (Vercel, Netlify, GH Pages) don't support persistent sockets and
@@ -88,6 +90,8 @@ const StationPickerModal = lazyWithFallback(() => import('./components/StationPi
 // start-up; expanding a train prefetches it so the first tap rarely waits.
 const loadTransferMapModal = () => import('./components/TransferMapModal');
 const TransferMapModal = lazyWithFallback(loadTransferMapModal);
+// AI 乘車助理：第一次按啟動鈕才下載；之後保持掛載，關掉面板不會清掉對話。
+const RailAssistant = lazyWithFallback(() => import('./components/RailAssistant'));
 
 
 /**
@@ -525,6 +529,9 @@ export default function App() {
 
   // New state for the approaching-station card
   const [isApproachingCollapsed, setIsApproachingCollapsed] = useState(true);
+  // AI 乘車助理面板：assistantLoaded 一旦為 true 就保持掛載（對話留著）
+  const [assistantOpen, setAssistantOpen] = useState(false);
+  const [assistantLoaded, setAssistantLoaded] = useState(false);
   const [dismissedTrains, setDismissedTrains] = useState<Set<string>>(new Set());
 
   // Collapsible search panel – defaults to expanded. Collapses after a successful search.
@@ -1719,6 +1726,42 @@ const sortFn = (a: DailyTimetableOD, b: DailyTimetableOD) => {
     return price ? `NT$ ${price}` : '--';
   };
 
+  // 助理每次發問時呼叫：用「當下」畫面上的查詢結果組 context（站名、日期、班次、票價、誤點、座位）。
+  // 放在 ref 裡讓 RailAssistant 拿到穩定的函式，又永遠讀到最新的 state。
+  const assistantContextRef = useRef<(() => AssistantContext) | null>(null);
+  assistantContextRef.current = () => {
+    const zh = i18n.language === 'zh-TW';
+    const stationName = (id: string) => {
+      const st = stations.find((s) => s.StationID === id);
+      return st ? (zh ? st.StationName.Zh_tw : st.StationName.En || st.StationName.Zh_tw) : '';
+    };
+    const dateValue = (id: string) => dates.find((d) => d.id === id)?.value ?? '';
+    const fareOf = (train: DailyTimetableOD) => {
+      const n = Number(getPrice(train).replace(/[^0-9]/g, ''));
+      return Number.isFinite(n) && n > 0 ? n : undefined;
+    };
+    return buildAssistantContext({
+      lang: i18n.language,
+      transport: transportType,
+      hasResults: hasSearched,
+      origin: stationName(originStationId),
+      destination: stationName(destStationId),
+      date: dateValue(selectedDate),
+      tripType,
+      returnDate: tripType === 'round-trip' ? dateValue(returnDate) : undefined,
+      outbound: timetables,
+      returnTrains: tripType === 'round-trip' ? returnTimetables : [],
+      fareOf,
+      liveDelays: liveBoard,
+      today: dates[0]?.value ?? '',
+      seats: seatStatus,
+      snapshotSavedAt: activeSnapshot?.savedAt,
+      recent: recentSearches,
+    });
+  };
+  const getAssistantContext = useCallback((): AssistantContext => assistantContextRef.current!(), []);
+  const closeAssistant = useCallback(() => setAssistantOpen(false), []);
+
   const calculateDuration = (dep: string, arr: string) => {
     if (!dep || !arr || dep.includes('--') || arr.includes('--')) return '0:0';
     const diffM = getDurationMinutes(dep, arr);
@@ -2313,6 +2356,11 @@ const sortFn = (a: DailyTimetableOD, b: DailyTimetableOD) => {
       {isChangelogOpen && (
         <React.Suspense fallback={null}>
           <ChangelogModal onClose={closeChangelog} />
+        </React.Suspense>
+      )}
+      {assistantLoaded && (
+        <React.Suspense fallback={null}>
+          <RailAssistant open={assistantOpen && isRailTab} onClose={closeAssistant} getContext={getAssistantContext} transport={transportType} />
         </React.Suspense>
       )}
 
@@ -4124,6 +4172,24 @@ const sortFn = (a: DailyTimetableOD, b: DailyTimetableOD) => {
           </p>
         </div>
       </footer>
+      {/* AI 乘車助理啟動鈕：只在台鐵／高鐵分頁；放左下，避開右下的進站提醒，
+          進站提醒展開時再往上讓位。 */}
+      {isRailTab && !assistantOpen && (
+        <button
+          type="button"
+          onClick={() => { setAssistantLoaded(true); setAssistantOpen(true); }}
+          aria-label={t('app.assistant.openLabel')}
+          aria-haspopup="dialog"
+          className={`fixed left-4 z-[85] flex items-center gap-1.5 min-h-11 pl-3 pr-4 rounded-full shadow-lg border text-sm font-bold text-white transition-[bottom,transform] duration-300 hover:scale-105 active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 ${
+            transportType === 'hsr'
+              ? 'bg-orange-600 hover:bg-orange-700 border-orange-500/40 focus-visible:ring-orange-500'
+              : 'bg-blue-600 hover:bg-blue-700 border-blue-500/40 focus-visible:ring-blue-500'
+          } ${approachingInfo && !isApproachingCollapsed ? 'bottom-[calc(var(--tabbar-space)+11rem)]' : 'bottom-[calc(var(--tabbar-space)+0.5rem)]'}`}
+        >
+          <Sparkles className="w-4 h-4" aria-hidden="true" />
+          {t('app.assistant.open')}
+        </button>
+      )}
       <BottomTabBar
         active={mainTab}
         onSelect={switchMainTab}

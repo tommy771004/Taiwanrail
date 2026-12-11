@@ -1,5 +1,10 @@
 {
   "version": 2,
+  "functions": {
+    "api/assistant.ts": {
+      "maxDuration": 30
+    }
+  },
   "headers": [
     {
       "source": "/(.*)",

@@ -1,0 +1,337 @@
+/**
+ * RailAssistant — 「AI 乘車助理」對話面板（台鐵／高鐵分頁）。
+ *
+ * 由 App 延後載入：第一次按下啟動鈕才下載這個 chunk，之後保持掛載（關閉只是隱藏），
+ * 對話才不會因為關掉面板而消失。context 由 App 的 getContext() 在每次發問時組，
+ * 所以回答依據的永遠是發問當下畫面上的查詢結果（含背景更新的誤點與座位）。
+ *
+ * 回答提到的車次，用 context 裡的真實資料畫成小卡（時間、車種不取自模型的文字）。
+ * 字串走 i18next：`assistant` namespace 在這個 chunk 載入時註冊，不進 entry bundle。
+ * 規則與回答邊界見 src/lib/railAssistant.ts。
+ */
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { useTranslation } from 'react-i18next';
+import { Send, Sparkles, Trash2, X } from 'lucide-react';
+import i18n from '../i18n';
+import { askRailAssistant } from '../lib/railAssistantClient';
+import { MAX_MESSAGE_CHARS, durationMinutes, type AssistantContext, type AssistantReply, type AssistantTrain } from '../lib/railAssistant';
+
+const NS = 'assistant';
+
+const BUNDLES = {
+  'zh-TW': {
+    title: 'AI 乘車助理',
+    subtitle: '用你這次的查詢結果回答',
+    close: '關閉',
+    clear: '清除對話',
+    placeholder: '問問你查到的班次…',
+    inputLabel: '輸入問題',
+    send: '送出',
+    you: '你',
+    bot: '助理',
+    thinking: '正在看你的查詢結果…',
+    greeting: '嗨，我可以根據你這次查到的時刻回答問題，例如下一班、哪班最快或最便宜。',
+    greetingNoSearch: '嗨，我可以用你查到的時刻回答問題。先在上方選好起訖站並搜尋，再來問我「下一班幾點？」。',
+    suggestionsLabel: '建議問題',
+    suggestions: { next: '下一班是幾點？', fastest: '哪一班最快？', cheapest: '最便宜的是哪班？', last: '末班車幾點？', howTo: '自強號和區間車差在哪？' },
+    disclaimer: 'AI 回答可能出錯，時刻與票價以班次列表和台鐵、高鐵公告為準。',
+    trainNo: '{{no}} 次',
+    returnLeg: '回程',
+    duration: '{{h}}時{{m}}分',
+    durationMin: '{{m}} 分',
+    delay: '誤點 {{m}} 分',
+    onTime: '準點',
+    errors: {
+      rate_limited: '問得有點快，請等一分鐘再問。',
+      unauthorized: '連線驗證過期了，請重新整理頁面再試。',
+      network: '網路好像不太穩，請稍後再試。',
+      server: '助理暫時沒有回應，請稍後再試。',
+    },
+  },
+  en: {
+    title: 'AI riding assistant',
+    subtitle: 'Answers from your current search',
+    close: 'Close',
+    clear: 'Clear chat',
+    placeholder: 'Ask about the trains you found…',
+    inputLabel: 'Your question',
+    send: 'Send',
+    you: 'You',
+    bot: 'Assistant',
+    thinking: 'Reading your search results…',
+    greeting: 'Hi! I can answer from the times you just looked up, such as the next, fastest or cheapest train.',
+    greetingNoSearch: 'Hi! I answer from the times you look up. Pick your stations above and search, then ask me "When is the next train?".',
+    suggestionsLabel: 'Suggested questions',
+    suggestions: { next: 'When is the next train?', fastest: 'Which train is fastest?', cheapest: 'Which train is cheapest?', last: 'When is the last train?', howTo: 'How is a Tze-Chiang different from a Local train?' },
+    disclaimer: 'AI can make mistakes. Check times and fares against the train list and official TRA/THSR notices.',
+    trainNo: 'Train {{no}}',
+    returnLeg: 'Return',
+    duration: '{{h}} h {{m}} min',
+    durationMin: '{{m}} min',
+    delay: '{{m}} min late',
+    onTime: 'On time',
+    errors: {
+      rate_limited: "You're asking quickly. Please wait a minute and try again.",
+      unauthorized: 'The connection check expired. Reload the page and try again.',
+      network: 'The network seems unstable. Please try again shortly.',
+      server: "The assistant isn't responding right now. Please try again shortly.",
+    },
+  },
+} as const;
+
+for (const lang of Object.keys(BUNDLES) as Array<keyof typeof BUNDLES>) {
+  if (!i18n.hasResourceBundle(lang, NS)) i18n.addResourceBundle(lang, NS, BUNDLES[lang]);
+}
+
+type ChatEntry =
+  | { id: number; role: 'user'; text: string }
+  | { id: number; role: 'assistant'; text: string; trains: Array<{ leg: 'outbound' | 'return'; train: AssistantTrain }>; error?: boolean };
+
+interface Props {
+  open: boolean;
+  onClose: () => void;
+  getContext: () => AssistantContext;
+  transport: 'train' | 'hsr';
+}
+
+let nextId = 1;
+
+export default function RailAssistant({ open, onClose, getContext, transport }: Props) {
+  const { t } = useTranslation(NS);
+  const [entries, setEntries] = useState<ChatEntry[]>([]);
+  const [input, setInput] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [hasSearch, setHasSearch] = useState(false);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const accent = transport === 'hsr'
+    ? { button: 'bg-orange-600 hover:bg-orange-700 focus-visible:ring-orange-500', chip: 'border-orange-200 text-orange-800 hover:bg-orange-50 dark:border-orange-400/30 dark:text-orange-200 dark:hover:bg-orange-400/10', user: 'bg-orange-600 text-white', icon: 'text-orange-600 dark:text-orange-300' }
+    : { button: 'bg-blue-600 hover:bg-blue-700 focus-visible:ring-blue-500', chip: 'border-blue-200 text-blue-800 hover:bg-blue-50 dark:border-blue-400/30 dark:text-blue-200 dark:hover:bg-blue-400/10', user: 'bg-blue-600 text-white', icon: 'text-blue-600 dark:text-blue-300' };
+
+  useEffect(() => {
+    if (!open) return;
+    setHasSearch(Boolean(getContext().search));
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', onKey);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const focusTimer = window.setTimeout(() => inputRef.current?.focus(), 50);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.body.style.overflow = prevOverflow;
+      window.clearTimeout(focusTimer);
+    };
+  }, [open, onClose, getContext]);
+
+  useEffect(() => {
+    listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: 'smooth' });
+  }, [entries, busy]);
+
+  useEffect(() => () => abortRef.current?.abort(), []);
+
+  const ask = async (question: string) => {
+    const text = question.trim();
+    if (!text || busy) return;
+    const context = getContext();
+    setHasSearch(Boolean(context.search));
+    const history = entries
+      .filter((e) => !(e.role === 'assistant' && e.error))
+      .slice(-8)
+      .map((e) => ({ role: e.role, content: e.text }));
+    setEntries((prev) => [...prev, { id: nextId++, role: 'user', text }]);
+    setInput('');
+    setBusy(true);
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const result = await askRailAssistant(text, history, context, controller.signal);
+    if (controller.signal.aborted) return;
+    setBusy(false);
+    if (!result.ok) {
+      setEntries((prev) => [...prev, { id: nextId++, role: 'assistant', text: t(`errors.${result.reason}`), trains: [], error: true }]);
+      return;
+    }
+    setEntries((prev) => [...prev, { id: nextId++, role: 'assistant', text: result.reply.text, trains: resolveTrains(result.reply, context) }]);
+  };
+
+  const clear = () => {
+    abortRef.current?.abort();
+    setBusy(false);
+    setEntries([]);
+    inputRef.current?.focus();
+  };
+
+  if (typeof document === 'undefined' || !open) return null;
+
+  const suggestionKeys = hasSearch ? (['next', 'fastest', 'cheapest', 'last'] as const) : (['howTo'] as const);
+
+  return createPortal(
+    <div className="fixed inset-0 z-[110] flex items-end md:items-end md:justify-end md:p-6">
+      <div className="absolute inset-0 bg-slate-950/45 backdrop-blur-[2px] animate-in fade-in duration-200" onClick={onClose} aria-hidden="true" />
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="rail-assistant-title"
+        className="relative w-full md:w-[420px] h-[85vh] md:h-[640px] md:max-h-[calc(100vh-3rem)] flex flex-col rounded-t-[2rem] md:rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 shadow-2xl animate-in fade-in slide-in-from-bottom-6 duration-200 overflow-hidden pb-[env(safe-area-inset-bottom)]"
+      >
+        <header className="flex items-start gap-3 px-5 pt-5 pb-3 border-b border-slate-100 dark:border-white/5">
+          <Sparkles className={`w-5 h-5 mt-0.5 shrink-0 ${accent.icon}`} aria-hidden="true" />
+          <div className="flex-1 min-w-0">
+            <h2 id="rail-assistant-title" className="text-base font-bold tracking-tight text-slate-900 dark:text-white">{t('title')}</h2>
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{t('subtitle')}</p>
+          </div>
+          {entries.length > 0 && (
+            <button
+              type="button"
+              onClick={clear}
+              aria-label={t('clear')}
+              title={t('clear')}
+              className="w-9 h-9 shrink-0 rounded-full grid place-items-center text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            >
+              <Trash2 className="w-4 h-4" aria-hidden="true" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t('close')}
+            className="-mr-1.5 w-9 h-9 shrink-0 rounded-full grid place-items-center text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+          >
+            <X className="w-5 h-5" aria-hidden="true" />
+          </button>
+        </header>
+
+        <div ref={listRef} className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-4 space-y-3 soft-scrollbar" aria-live="polite">
+          <Bubble role="assistant" label={t('bot')}>{hasSearch ? t('greeting') : t('greetingNoSearch')}</Bubble>
+          {entries.map((entry) => (
+            <div key={entry.id} className="space-y-2">
+              <Bubble role={entry.role} label={entry.role === 'user' ? t('you') : t('bot')} userClass={accent.user} error={entry.role === 'assistant' && entry.error}>
+                {entry.text}
+              </Bubble>
+              {entry.role === 'assistant' && entry.trains.length > 0 && (
+                <ul className="ml-1 space-y-1.5">
+                  {entry.trains.map(({ leg, train }) => (
+                    <li key={`${leg}-${train.no}`}><TrainChip train={train} leg={leg} transport={transport} /></li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          ))}
+          {busy && (
+            <p className="text-xs text-slate-500 dark:text-slate-400 px-1 animate-pulse motion-reduce:animate-none" role="status">{t('thinking')}</p>
+          )}
+        </div>
+
+        <div className="border-t border-slate-100 dark:border-white/5 px-4 pt-3 pb-4 space-y-2.5">
+          {entries.length === 0 && (
+            <div role="group" aria-label={t('suggestionsLabel')} className="flex flex-wrap gap-2">
+              {suggestionKeys.map((key) => (
+                <button
+                  key={key}
+                  type="button"
+                  disabled={busy}
+                  onClick={() => ask(t(`suggestions.${key}`))}
+                  className={`min-h-9 px-3 py-1.5 rounded-full border text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-50 ${accent.chip}`}
+                >
+                  {t(`suggestions.${key}`)}
+                </button>
+              ))}
+            </div>
+          )}
+          <form
+            className="flex items-end gap-2"
+            onSubmit={(e) => { e.preventDefault(); void ask(input); }}
+          >
+            <label htmlFor="rail-assistant-input" className="sr-only">{t('inputLabel')}</label>
+            <textarea
+              id="rail-assistant-input"
+              ref={inputRef}
+              rows={1}
+              value={input}
+              maxLength={MAX_MESSAGE_CHARS}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  void ask(input);
+                }
+              }}
+              placeholder={t('placeholder')}
+              className="flex-1 min-h-11 max-h-28 resize-none rounded-2xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-slate-800 px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            />
+            <button
+              type="submit"
+              disabled={busy || !input.trim()}
+              aria-label={t('send')}
+              className={`w-11 h-11 shrink-0 rounded-full grid place-items-center text-white transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:opacity-40 ${accent.button}`}
+            >
+              <Send className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </form>
+          <p className="text-[0.6875rem] leading-4 text-slate-500 dark:text-slate-400">{t('disclaimer')}</p>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+/** 回覆列出的車次對回發問當下的 context，拿真實的時間與車種畫卡片。 */
+function resolveTrains(reply: AssistantReply, context: AssistantContext) {
+  return reply.trains.flatMap(({ leg, no }) => {
+    const list = leg === 'return' ? context.returnTrains : context.outbound;
+    const train = list.find((t) => t.no === no);
+    return train ? [{ leg, train }] : [];
+  });
+}
+
+function Bubble({ role, label, children, userClass, error }: { role: 'user' | 'assistant'; label: string; children: ReactNode; userClass?: string; error?: boolean }) {
+  const isUser = role === 'user';
+  return (
+    <div className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
+      <p
+        className={`max-w-[85%] whitespace-pre-wrap rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${
+          isUser
+            ? `${userClass ?? 'bg-blue-600 text-white'} rounded-br-md`
+            : error
+              ? 'bg-amber-50 text-amber-900 dark:bg-amber-400/10 dark:text-amber-100 rounded-bl-md'
+              : 'bg-slate-100 text-slate-800 dark:bg-white/5 dark:text-slate-100 rounded-bl-md'
+        }`}
+      >
+        <span className="sr-only">{label}: </span>
+        {children}
+      </p>
+    </div>
+  );
+}
+
+function TrainChip({ train, leg, transport }: { train: AssistantTrain; leg: 'outbound' | 'return'; transport: 'train' | 'hsr' }) {
+  const { t } = useTranslation(NS);
+  const minutes = durationMinutes(train);
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  const duration = h ? t('duration', { h, m }) : t('durationMin', { m });
+  const rail = transport === 'hsr' ? 'border-l-orange-500' : 'border-l-blue-500';
+  return (
+    <div className={`flex items-center gap-3 rounded-xl border border-slate-200 dark:border-white/10 border-l-4 ${rail} bg-white dark:bg-slate-800/60 px-3 py-2 text-xs`}>
+      <div className="min-w-0">
+        <p className="font-bold text-slate-900 dark:text-white">
+          {leg === 'return' && <span className="mr-1 text-slate-500 dark:text-slate-400">{t('returnLeg')}</span>}
+          {train.type ? `${train.type} ` : ''}{t('trainNo', { no: train.no })}
+        </p>
+        <p className="mt-0.5 text-slate-500 dark:text-slate-400 tabular-nums">{duration}{train.fare ? ` · NT$${train.fare}` : ''}</p>
+      </div>
+      <p className="ml-auto text-sm font-bold tabular-nums text-slate-900 dark:text-white whitespace-nowrap">
+        {train.dep} → {train.arr}
+      </p>
+      {train.delayMin !== undefined && (
+        <span className={`shrink-0 rounded-md px-1.5 py-0.5 font-bold ${train.delayMin > 0 ? 'bg-red-50 text-red-700 dark:bg-red-400/10 dark:text-red-300' : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-400/10 dark:text-emerald-300'}`}>
+          {train.delayMin > 0 ? t('delay', { m: train.delayMin }) : t('onTime')}
+        </span>
+      )}
+    </div>
+  );
+}

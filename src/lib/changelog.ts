@@ -53,6 +53,12 @@ export function changelogBundle(lang: ChangelogLang): Record<string, Record<stri
 
 export const CHANGELOG: readonly ChangeDay[] = [
   {
+    date: '2026-12-11',
+    items: [
+      { kind: 'added', zh: '台鐵、高鐵分頁新增「問 AI」乘車助理：用你這次查到的時刻回答「下一班幾點」「哪班最快、最便宜」「回程末班車」這類問題，回答裡的車次會附上時間與誤點；只談台灣的鐵路乘車，不會自己編出時刻或票價，還沒查詢時會請你先搜尋。', en: 'TRA and HSR tabs now have an "Ask AI" riding assistant. It answers from the times you just looked up, such as the next train, the fastest or cheapest one, or the last train back, and shows each train it mentions with its times and delay. It only covers rail travel in Taiwan, never makes up times or fares, and asks you to search first if you have not.' },
+    ],
+  },
+  {
     date: '2026-11-16',
     items: [
       { kind: 'changed', zh: '開啟網站時不再跳出「是否允許分享位置」的詢問。要用目前位置時，按查詢按鈕旁的定位圖示，位置會記在這台裝置 30 天，台鐵、高鐵、捷運、公車、單車共用；從沒定位過時，起點站先依網路位置帶入附近的車站，可能不準，可隨時改選。', en: 'The site no longer asks to share your location when it opens. Tap the locate icon beside the search button to use where you are; the position is kept on this device for 30 days and shared by rail, HSR, metro, bus and bike. If you have never located, the origin starts at a station near your network location, which may be off, and you can change it any time.' },

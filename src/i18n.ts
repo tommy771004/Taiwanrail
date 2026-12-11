@@ -25,6 +25,10 @@ const resources = {
         "today": "今天",
         "tomorrow": "明天",
         "dayAfterTomorrow": "後天",
+        "assistant": {
+          "open": "問 AI",
+          "openLabel": "開啟 AI 乘車助理，用你查到的時刻回答問題"
+        },
         "filters": {
           "time": "時間",
           "fastest": "最快抵達",
@@ -176,6 +180,10 @@ const resources = {
         "today": "Today",
         "tomorrow": "Tomorrow",
         "dayAfterTomorrow": "Day After",
+        "assistant": {
+          "open": "Ask AI",
+          "openLabel": "Open the AI riding assistant, which answers from the times you looked up"
+        },
         "filters": {
           "time": "Time",
           "fastest": "Fastest",
