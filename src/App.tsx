@@ -1740,22 +1740,26 @@ const sortFn = (a: DailyTimetableOD, b: DailyTimetableOD) => {
       const st = stations.find((s) => s.StationID === id);
       return st ? (zh ? st.StationName.Zh_tw : st.StationName.En || st.StationName.Zh_tw) : '';
     };
-    const dateValue = (id: string) => dates.find((d) => d.id === id)?.value ?? '';
     const fareOf = (train: DailyTimetableOD) => {
       const n = Number(getPrice(train).replace(/[^0-9]/g, ''));
       return Number.isFinite(n) && n > 0 ? n : undefined;
     };
+    // 站名、日期、單程／來回一律用「畫面上這份結果」查詢時的條件（lastSearchMetaRef），
+    // 不用目前的選擇器：改了回程日期或單程／來回卻還沒重查時，不能把新條件配上舊班次；
+    // 過了午夜「今天」也不會變成另一天。查詢中（舊結果還在畫面上）先不送班次。
+    const searched = lastSearchMetaRef.current;
+    const searchedRoundTrip = searched?.tripType === 'round-trip';
     return buildAssistantContext({
       lang: i18n.language,
       transport: transportType,
-      hasResults: hasSearched,
-      origin: stationName(originStationId),
-      destination: stationName(destStationId),
-      date: dateValue(selectedDate),
-      tripType,
-      returnDate: tripType === 'round-trip' ? dateValue(returnDate) : undefined,
+      hasResults: hasSearched && !isLoading && searched !== null && searched.transportType === transportType,
+      origin: searched ? stationName(searched.originId) : '',
+      destination: searched ? stationName(searched.destId) : '',
+      date: searched?.date ?? '',
+      tripType: searched?.tripType ?? 'one-way',
+      returnDate: searchedRoundTrip ? searched?.returnDate : undefined,
       outbound: timetables,
-      returnTrains: tripType === 'round-trip' ? returnTimetables : [],
+      returnTrains: searchedRoundTrip ? returnTimetables : [],
       fareOf,
       liveDelays: liveBoard,
       today: dates[0]?.value ?? '',

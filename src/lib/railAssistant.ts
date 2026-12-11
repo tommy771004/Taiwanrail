@@ -53,6 +53,7 @@ import {
   sanitizeBikeData,
   type BikeAssistantData,
 } from './bikeAssistant.js';
+import { clocksIn, normalizeNumerals, withoutClocks } from './assistantNumbers.js';
 
 export type AssistantLang = 'zh-TW' | 'en';
 /** 助理所在的分頁：台鐵、高鐵、捷運、規劃、公車、單車 */
@@ -218,8 +219,8 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function cleanText(value: unknown, max: number): string {
   if (typeof value !== 'string') return '';
-  // 去掉控制字元與角括號，避免把 context 當成標記或指令包裝
-  return value.replace(/[\u0000-\u001f\u007f<>`]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+  // 去掉控制字元、角括號與引號，避免把 context 當成標記或指令包裝（資料區塊用 """ 包住）
+  return value.replace(/[\u0000-\u001f\u007f<>`"]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
 }
 
 /** "06:05:00" / "6:05" → "06:05"；讀不懂回傳空字串。 */
@@ -339,9 +340,9 @@ export function viewHasData(ctx: AssistantContext): boolean {
 function ageOut(ctx: AssistantContext, ageMin: number, now: Date): AssistantContext {
   if (isRail(ctx.transport)) {
     const live = ageMin <= LIVE_MAX_AGE.rail;
-    const { date, clock } = taipeiNow(now);
     const trim = (trains: AssistantTrain[], legDate: string | undefined) => {
-      const pool = legDate === date ? trains.filter((t) => serviceMinutes(t.dep) >= serviceMinutes(clock) - 30) : trains;
+      const leg = legClock(legDate, now);
+      const pool = leg.live ? trains.filter((t) => serviceMinutes(t.dep) >= leg.nowMin - 30) : trains;
       return pool.slice(0, MAX_OTHER_TRAINS).map((t) => {
         if (live) return t;
         const { delayMin: _d, seats: _s, ...rest } = t;
@@ -436,7 +437,8 @@ export function sanitizeHistory(raw: unknown): AssistantHistoryTurn[] {
   return raw
     .filter((turn: any) => (turn?.role === 'user' || turn?.role === 'assistant') && typeof turn.content === 'string')
     .slice(-MAX_HISTORY_TURNS)
-    .map((turn: any) => ({ role: turn.role, content: turn.content.slice(0, MAX_HISTORY_CHARS) }));
+    // 使用者那一方的舊訊息和新問題一樣最多 MAX_MESSAGE_CHARS 字，偽造的對話紀錄不能拿來塞長指令
+    .map((turn: any) => ({ role: turn.role, content: turn.content.slice(0, turn.role === 'user' ? MAX_MESSAGE_CHARS : MAX_HISTORY_CHARS) }));
 }
 
 /* ───────────────────────────── 時間 ───────────────────────────── */
@@ -455,6 +457,26 @@ export function taipeiNow(now: Date = new Date()): { date: string; clock: string
 export function serviceMinutes(clock: string): number {
   const [h, m] = clock.split(':').map(Number);
   return (h < 4 ? h + 24 : h) * 60 + m;
+}
+
+/** YYYY-MM-DD 加減天數 */
+function shiftDate(date: string, days: number): string {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * 這一程的班次現在還在不在營運日裡，以及「現在」換成那一程的 serviceMinutes 是多少。
+ * 台北凌晨 0~3 點：今天日期的查詢整天都還沒開始（全部都是之後的車），
+ * 昨天日期的查詢則還有凌晨 24~27 點的車。其他日期不是「今天」。
+ */
+export function legClock(legDate: string | undefined, now: Date): { live: boolean; nowMin: number; overnight: boolean } {
+  const { date, clock } = taipeiNow(now);
+  const [h, m] = clock.split(':').map(Number);
+  if (legDate === date) return { live: true, nowMin: h * 60 + m, overnight: false };
+  if (h < 4 && legDate === shiftDate(date, -1)) return { live: true, nowMin: (h + 24) * 60 + m, overnight: true };
+  return { live: false, nowMin: 0, overnight: false };
 }
 
 export function durationMinutes(train: AssistantTrain): number {
@@ -574,14 +596,16 @@ function answerTab(message: string, ctx: AssistantContext, now: Date): Assistant
   if (trains.length === 0) return reply(copy.noTrains);
 
   const legDate = isReturn ? ctx.search.returnDate ?? ctx.search.date : ctx.search.date;
-  const { date: today, clock } = taipeiNow(now);
-  const isToday = legDate === today;
-  const nowMin = serviceMinutes(clock);
+  const { clock } = taipeiNow(now);
+  // 凌晨 0~3 點：今天日期的查詢還沒開始，昨天日期的查詢還有深夜的車（legClock）
+  const leg = legClock(legDate, now);
+  const isToday = leg.live;
+  const nowMin = leg.nowMin;
   const upcoming = isToday ? trains.filter((t) => serviceMinutes(expectedDep(t)) >= nowMin) : trains;
   const route = isReturn
     ? `${ctx.search.destination} → ${ctx.search.origin}`
     : `${ctx.search.origin} → ${ctx.search.destination}`;
-  const dayLabel = isToday ? (zh ? '今天' : 'today') : legDate;
+  const dayLabel = leg.overnight ? (zh ? '今晚' : 'tonight') : isToday ? (zh ? '今天' : 'today') : legDate;
   const byDep = [...trains].sort((a, b) => serviceMinutes(a.dep) - serviceMinutes(b.dep));
   const snapshotNote = ctx.snapshotAt
     ? (zh ? '（這份結果是離線快照，時間可能不是最新）' : ' (these results are an offline snapshot and may be out of date)')
@@ -597,7 +621,7 @@ function answerTab(message: string, ctx: AssistantContext, now: Date): Assistant
       }
       const next = [...upcoming].sort((a, b) => serviceMinutes(expectedDep(a)) - serviceMinutes(expectedDep(b)))[0];
       if (!next) {
-        return reply(zh ? `今天 ${route} 在查詢結果裡已經沒有還沒開的班次了。可以改查明天。` : `There are no more ${route} trains left today in your results. Try searching tomorrow.`);
+        return reply(zh ? `${dayLabel} ${route} 在查詢結果裡已經沒有還沒開的班次了。可以改查明天。` : `There are no more ${route} trains left ${dayLabel} in your results. Try searching tomorrow.`);
       }
       return reply(zh
         ? `現在 ${clock}，${route} 下一班是${describeTrain(next, ctx.lang, ctx.transport)}${snapshotNote}`
@@ -749,7 +773,7 @@ Grounding rules for "rail" answers:
 - If the answer needs data that is not in the block (another date, another route, intermediate stop times, platforms, real-time positions, ticket availability for TRA), say you don't have it and tell the user to search for it on this site. You may give general, non-numeric guidance (for example, that 自強號 stops at fewer stations than 區間車).
 - Delay information exists only where the data says "delay" or "on time". Seat status exists only where the data says "seats". Otherwise say it is not available.
 - Do not book, buy, or claim to have done anything. Do not give medical, legal or safety advice beyond "follow station staff and official announcements".
-- Current time in Taiwan: ${date} ${clock}. Trains with a departure (plus delay) before now on today's date have already left.
+- Current time in Taiwan: ${date} ${clock}. Trains with a departure (plus delay) before now on today's date have already left. Times from 00:00 to 03:59 in the data belong to the night after the search date.
 
 Data block:
 """
@@ -883,7 +907,18 @@ export function extractJsonObject(text: string): Record<string, unknown> | null 
   }
 }
 
-const CLOCK_IN_TEXT = /(?<!\d)([01]?\d|2[0-7])\s*[:：]\s*([0-5]\d)(?!\d)/g;
+/** 金額：NT$、NT、NTD、TWD、台幣、$、元、塊、dollars（文字已先轉成半形） */
+const FARE_IN_TEXT = /(?:NT\$|NTD\b|TWD\b|\bNT(?![A-Za-z])|新台幣|新臺幣|台幣|臺幣|\$)\s*(\d[\d,]*)|(\d[\d,]*)\s*(?:元|塊|块|TWD\b|NTD\b|dollars?\b)/gi;
+/**
+ * 車次：「115 次」「車次 115」「train #115」「Train No.115」「列車 115」「自強 115」。
+ * 「N 次」只認 2~4 位數，免得「轉乘 1 次」被當成車次；「自強3000」是車種；後面接分鐘、班數、月台的不算。
+ */
+const NOT_A_TRAIN_AFTER = String.raw`(?!\d|\s*(?:型|班|分|點|元|塊|小時|個|節|號?月台|輛|min|h\b|:))`;
+const TRAIN_NO_IN_TEXT: RegExp[] = [
+  /(?<![\d:])(\d{2,4})\s*(?:次(?!數)|號列車)/gi,
+  new RegExp(String.raw`(?:train|列車|车次|車次)\s*(?:no\.?|number|#)?\s*#?\s*(\d{1,4})${NOT_A_TRAIN_AFTER}`, 'gi'),
+  new RegExp(String.raw`(?:新自強|自強|區間快|區間|莒光|復興|普悠瑪|太魯閣|tze-?chiang)(?:號|車)?\s*(?!3000)(\d{2,4})${NOT_A_TRAIN_AFTER}(?!\s*次)`, 'gi'),
+];
 /** 「3 台」「5 輛」「2 個空位」「4 bikes」；「台」後面接地名或「鐵」的不算 */
 const COUNT_IN_TEXT = /(?<![\d.:：])(\d{1,3})\s*(?:台(?![北中南東灣鐵])|輛|部(?!分)|個?空位|個?車位|e-?bikes?\b|bikes?\b|(?:empty |free )?docks?\b|spaces?\b|slots?\b)/gi;
 const METERS_IN_TEXT = /(?<![\d.])(\d{1,3}(?:,\d{3})*|\d+)\s*(?:公尺|米(?!飯)|m\b|meters?\b|metres?\b)/gi;
@@ -958,7 +993,7 @@ function mergeFacts(a: GroundedFacts, b: GroundedFacts): void {
  * 捷運、規劃、公車、單車還有「N 分」；有單車資料時還有車數、公尺、公里。
  * 依據包括目前分頁與其他分頁稍早的資料。回傳找不到依據的片段；空陣列 = 通過。
  */
-export function findUngroundedFacts(text: string, ctx: AssistantContext, now: Date = new Date(), userText = ''): string[] {
+export function findUngroundedFacts(rawText: string, ctx: AssistantContext, now: Date = new Date(), rawUserText = ''): string[] {
   const nowClock = taipeiNow(now).clock;
   const facts = factsOf(ctx, nowClock);
   for (const o of ctx.others ?? []) {
@@ -969,22 +1004,28 @@ export function findUngroundedFacts(text: string, ctx: AssistantContext, now: Da
     else facts.railMinutes = new Set([...(facts.railMinutes ?? []), o.ageMin]);
   }
   facts.times.add(nowClock);
+  // 全形、中文數字、「8點45分」、12 小時制先統一，再比對
+  const normalized = normalizeNumerals(rawText);
+  const normalizedUser = normalizeNumerals(rawUserText);
   // 使用者自己問的時間（「8:00 之後有車嗎」）可以在回答裡複述
-  for (const m of userText.matchAll(CLOCK_IN_TEXT)) facts.times.add(`${m[1].padStart(2, '0')}:${m[2]}`);
+  for (const c of clocksIn(normalizedUser)) for (const x of c.candidates) facts.times.add(x);
 
   const problems: string[] = [];
-  for (const m of text.matchAll(CLOCK_IN_TEXT)) {
-    const clock = `${m[1].padStart(2, '0')}:${m[2]}`;
-    if (!facts.times.has(clock)) problems.push(m[0]);
+  for (const c of clocksIn(normalized)) {
+    if (!c.candidates.some((x) => facts.times.has(x))) problems.push(c.raw);
   }
-  for (const m of text.matchAll(/(?:NT\$|NTD|新台幣|\$)\s*([\d,]+)|([\d,]+)\s*元/gi)) {
+  // 時間抓完就拿掉，剩下的數字才是金額、車次、分鐘數
+  const text = withoutClocks(normalized);
+  const userText = withoutClocks(normalizedUser);
+  for (const m of text.matchAll(FARE_IN_TEXT)) {
     const amount = Number((m[1] ?? m[2]).replace(/,/g, ''));
     if (Number.isFinite(amount) && amount > 0 && !facts.fares.has(amount)) problems.push(m[0]);
   }
-  // 「N 次」只認 2~4 位數，免得「轉乘 1 次」被當成車次
-  for (const m of text.matchAll(/(?<![\d:：])(\d{2,4})\s*(?:次(?!數)|號列車)|(?:train|車次)\s*(?:no\.?\s*)?(\d{1,4})(?!\d)/gi)) {
-    const no = (m[1] ?? m[2]).replace(/^0+/, '');
-    if (!facts.trainNos.has(no)) problems.push(m[0]);
+  for (const re of TRAIN_NO_IN_TEXT) {
+    for (const m of text.matchAll(re)) {
+      const no = m[1].replace(/^0+/, '');
+      if (!facts.trainNos.has(no)) problems.push(m[0]);
+    }
   }
   // 「N 分」：捷運、規劃、公車、單車分頁一律檢查；台鐵／高鐵分頁只在問的是別的分頁時檢查
   const asksOther = isRail(ctx.transport) && (() => {
@@ -995,6 +1036,8 @@ export function findUngroundedFacts(text: string, ctx: AssistantContext, now: Da
     const allowed = new Set([...facts.minutes, ...(facts.railMinutes ?? [])]);
     problems.push(...findUngroundedMinutes(text, allowed, userText));
   }
+  // 台鐵／高鐵分頁：說到誤點、車程的分鐘數要對得上資料（「還有 17 分開」這種倒數也算）
+  if (isRail(ctx.transport)) problems.push(...findUngroundedRailMinutes(text, ctx, facts, now, userText));
   // 單車：車數、距離
   if (facts.counts) {
     const fromUser = new Set([...userText.matchAll(COUNT_IN_TEXT)].map((m) => Number(m[1])));
@@ -1016,6 +1059,64 @@ export function findUngroundedFacts(text: string, ctx: AssistantContext, now: Da
       const n = Number(m[1]);
       if (!kms.some((k) => Math.abs(k - n) <= 0.1)) problems.push(m[0]);
     }
+  }
+  return problems;
+}
+
+const MIN_UNIT = String.raw`(?:分鐘|分(?![之])|minutes?\b|mins?\b)`;
+/** 「1 小時 5 分」「2 h 5 min」「2 hours」 */
+const HOURS_IN_TEXT = new RegExp(String.raw`(?<![\d.])(\d{1,2})\s*(?:個)?\s*(?:小時|hours?\b|hrs?\b|h\b)\s*(?:(\d{1,2})\s*${MIN_UNIT})?`, 'gi');
+/** 「誤點 12 分」「延誤約 12 分鐘」「delayed by 12 min」「12 minutes late」 */
+const DELAY_IN_TEXT = new RegExp(
+  String.raw`(?:誤點|延誤|延遲|晚了?|慢了?|delay(?:ed)?(?:\s+by)?|late\s+by)\s*(?:約|大約|about|around|approximately)?\s*(\d{1,3})\s*${MIN_UNIT}|(\d{1,3})\s*${MIN_UNIT}\s*(?:late\b|behind\b)`,
+  'gi',
+);
+/** 「車程 50 分鐘」「全程約 58 分」「takes 58 min」 */
+const RIDE_IN_TEXT = new RegExp(
+  String.raw`(?:車程|行車時間|行車|全程|需時|耗時|要花|花|ride(?:\s+(?:of|is))?|journey(?:\s+(?:of|is))?|takes?)\s*(?:約|大約|about|around|approximately|only|just)?\s*(\d{1,3})\s*${MIN_UNIT}`,
+  'gi',
+);
+
+/**
+ * 台鐵／高鐵分頁：說到誤點、車程或「幾小時幾分」時，分鐘數要對得上資料（差 1 分以內）。
+ * 車程可以是任一班的車程、從現在到某班開或到的倒數，或使用者自己說的數字；
+ * 誤點只能是資料裡的誤點分鐘數。一般建議（「提早 10 分鐘到月台」）不在這裡檢查。
+ */
+function findUngroundedRailMinutes(text: string, ctx: AssistantContext, facts: GroundedFacts, now: Date, userText: string): string[] {
+  const delays = new Set<number>();
+  const spans = new Set<number>(facts.railMinutes ?? []);
+  for (const t of [...ctx.outbound, ...ctx.returnTrains]) if (t.delayMin !== undefined) delays.add(t.delayMin);
+  const legs: Array<[AssistantTrain[], string | undefined]> = [
+    [ctx.outbound, ctx.search?.date],
+    [ctx.returnTrains, ctx.search?.returnDate ?? ctx.search?.date],
+  ];
+  for (const [trains, legDate] of legs) {
+    const leg = legClock(legDate, now);
+    if (!leg.live) continue;
+    for (const t of trains) {
+      for (const c of [t.dep, expectedDep(t), t.arr]) {
+        const diff = serviceMinutes(c) - leg.nowMin;
+        if (diff >= 0) spans.add(diff);
+      }
+    }
+  }
+  for (const o of ctx.others ?? []) spans.add(o.ageMin);
+  const fromUser = new Set<number>();
+  for (const m of userText.matchAll(HOURS_IN_TEXT)) fromUser.add(Number(m[1]) * 60 + Number(m[2] ?? 0));
+  for (const m of userText.matchAll(/(\d{1,3})\s*(?:分鐘|分|minutes?\b|mins?\b)/gi)) fromUser.add(Number(m[1]));
+  const near = (set: Set<number>, n: number) => fromUser.has(n) || [...set].some((k) => Math.abs(k - n) <= 1);
+
+  const problems: string[] = [];
+  for (const m of text.matchAll(DELAY_IN_TEXT)) {
+    const n = Number(m[1] ?? m[2]);
+    if (!near(delays, n)) problems.push(m[0]);
+  }
+  for (const m of text.matchAll(HOURS_IN_TEXT)) {
+    const n = Number(m[1]) * 60 + Number(m[2] ?? 0);
+    if (!near(spans, n)) problems.push(m[0]);
+  }
+  for (const m of text.matchAll(RIDE_IN_TEXT)) {
+    if (!near(spans, Number(m[1]))) problems.push(m[0]);
   }
   return problems;
 }
