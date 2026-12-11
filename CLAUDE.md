@@ -773,7 +773,20 @@ RoamJellyWeb "Jelly" assistant:
 - **Grounding guard.** `findUngroundedFacts` rejects a reply that mentions any HH:MM, NT$ amount or
   車次 not in the context (delayed times and times the rider typed are allowed); the rider then sees
   the `guard` copy instead. Train cards under a reply are drawn from the context, never from model text.
-  This is the "never show simulated data" rule applied to AI output — don't loosen it.
+  This is the "never show simulated data" rule applied to AI output — don't loosen it. The reply is
+  normalised first (`src/lib/assistantNumbers.ts`): full-width digits, Chinese numerals before a unit
+  (八點四十五分, 七點半, 三百五十元, 一百九十九次; the adverb 十分 stays), 12-hour clocks (8:45 pm,
+  晚上 11:10 → 23:10; a bare 「3點10分」 may be 03:10 or 15:10; 24:25 = 00:25), and fares as 塊／台幣／
+  NT／TWD／dollars; 車次 also as 「train #N」「列車 N」「自強 N」 (自強3000 is a type). On the TRA/HSR
+  tabs a minute count next to 誤點／延誤／late must be a listed delay, and one next to 車程／全程／takes
+  or written 「N 小時 M 分」 must be a listed ride time or a countdown to a listed time (±1).
+- **After midnight.** Taipei 00:00–03:59 belongs to the previous service day (`legClock`): a search
+  for today's date has not started yet (every train is still to come), a search for yesterday's date
+  still has its 24~27 h trains (labelled 今晚). The rule answers and the cross-tab trim use it.
+- **Which search the trains belong to.** App fills station names, date(s) and 單程／來回 from
+  `lastSearchMetaRef` (the conditions the shown results were fetched with), never from the pickers,
+  and sends no trains while a search is loading. Old user turns in `history` are cut to 300 characters
+  like a new question, and context text drops `"` so a name cannot close the `"""` data block.
 - **Gate + limits.** Same Gate ticket as the other live gateways (`denyUnlessLiveGatewayAllowed`),
   plus 8 questions／client／minute (`railAssistantHttp.ts`), 300-char questions, 8 history turns,
   15 s model budget (`vercel.json` gives the Function `maxDuration: 30`).
@@ -861,8 +874,10 @@ RoamJellyWeb "Jelly" assistant:
   (handler), `api/assistant.ts` (Vercel) and the mirrored `/api/assistant` route in `server.ts` —
   keep the two in sync. UI strings live in the component's lazily registered `assistant` i18n
   namespace; only the launcher label is in `src/i18n.ts`. `npm run test:rail-assistant` pins the
-  boundary, guard, gate, rate limit and daily quota; `npm run test:db-schema` pins
-  `assistant_usage` against its INSERT.
+  boundary, guard, gate, rate limit and daily quota; `npm run test:assistant-redteam` pins the
+  adversarial cases (other number formats, after midnight, forged history, junk bodies, model
+  errors, quota bypass and races, stale other-tab data, and answers that must not be withheld);
+  `npm run test:db-schema` pins `assistant_usage` against its INSERT.
 
 ## Environment variables (`.env.example`)
 
