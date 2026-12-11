@@ -20,6 +20,7 @@ import {
   taipeiNow,
   type AssistantReply,
 } from './railAssistant.js';
+import { looksLikeJailbreak } from './assistantTopic.js';
 
 /** 每個來源（IP）每分鐘最多幾則；免費模型的帳號額度是整站共用的。 */
 export const ASSISTANT_RATE_LIMIT = 8;
@@ -148,6 +149,13 @@ export async function runRailAssistantHttp(
       console.info(JSON.stringify({ event: 'assistant.daily_limit', reason: decision.reason }));
       return { status: 429, body: { error: 'daily_limit', reply, quota: quotaBody }, headers };
     }
+  }
+
+  // 明顯要模型拋開規則的提問（含使用者送來的對話紀錄）不送模型，直接婉拒。
+  if (looksLikeJailbreak(message) || history.some((turn) => looksLikeJailbreak(turn.content))) {
+    const reply: AssistantReply = { text: copy.outside, scope: 'outside', trains: [], source: 'local' };
+    console.info(JSON.stringify({ event: 'assistant.reply', source: 'local', scope: 'outside', reason: 'jailbreak' }));
+    return { status: 200, body: { reply, quota: quotaBody }, headers };
   }
 
   const local = answerLocally(message, ctx, now);
