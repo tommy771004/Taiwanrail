@@ -12,20 +12,33 @@
  * 單車分頁也不畫小卡；看的是畫面上的 YouBike 站點（`context.bike`）。
  * 每個分頁都帶著其他分頁稍早的畫面（`context.others`，assistantViews.ts），所以開場白會提一句
  * 「也可以問剛才在捷運查到的」。
+ * 「離我最近的站」「我在哪」：先在對話裡問要不要用目前位置，使用者按了才定位（權限已是 granted
+ * 就直接定位），最近的站在瀏覽器裡算（assistantNearby.ts），送出去的只有站名和距離（`context.nearby`）。
+ * 拒絕、不能定位、定位失敗、問天氣，都在這裡用固定的話回答，不送伺服器、不算次數。
  * 字串走 i18next：`assistant` namespace 在這個 chunk 載入時註冊，不進 entry bundle。
  * 規則與回答邊界見 src/lib/railAssistant.ts。
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { Send, Sparkles, Trash2, X } from 'lucide-react';
+import { LocateFixed, Send, Sparkles, Trash2, X } from 'lucide-react';
 import i18n from '../i18n';
 import { askRailAssistant, type AssistantQuota } from '../lib/railAssistantClient';
-import { MAX_MESSAGE_CHARS, durationMinutes, type AssistantContext, type AssistantReply, type AssistantTrain, type AssistantTransport } from '../lib/railAssistant';
+import { MAX_MESSAGE_CHARS, durationMinutes, nearbyAnsweredByTabs, type AssistantContext, type AssistantReply, type AssistantTrain, type AssistantTransport } from '../lib/railAssistant';
 import { metroHasData } from '../lib/metroAssistant';
 import { planHasData } from '../lib/planAssistant';
 import { busHasData, type BusAssistantView } from '../lib/busAssistant';
 import { bikeHasData } from '../lib/bikeAssistant';
+import {
+  NEARBY_MAX_AGE_MIN,
+  detectLocationIntent,
+  locateFailureReply,
+  weatherReply,
+  type LocateFailure,
+  type NearbyData,
+  type NearbyKind,
+} from '../lib/assistantLocation';
+import { findNearby, locateForAssistant, locationAlreadyAllowed, locationBlocked, type AssistantFix } from '../lib/assistantNearby';
 
 const NS = 'assistant';
 
@@ -98,6 +111,12 @@ const BUNDLES = {
     durationMin: '{{m}} 分',
     delay: '誤點 {{m}} 分',
     onTime: '準點',
+    locate: {
+      ask: '要找離你最近的站，我需要用一次你目前的位置。位置只在你的瀏覽器裡用來找最近的站，座標不會傳給 AI 模型，也不會存起來。',
+      use: '使用我目前的位置',
+      decline: '不用了',
+      locating: '正在取得你的位置…',
+    },
     errors: {
       rate_limited: '問得有點快，請等一分鐘再問。',
       unauthorized: '連線驗證過期了，請重新整理頁面再試。',
@@ -173,6 +192,12 @@ const BUNDLES = {
     durationMin: '{{m}} min',
     delay: '{{m}} min late',
     onTime: 'On time',
+    locate: {
+      ask: "To find the station nearest you, I need your current location once. It's only used in your browser to find the nearest stations; the coordinates are not sent to the AI model or saved.",
+      use: 'Use my location',
+      decline: 'No thanks',
+      locating: 'Getting your location…',
+    },
     errors: {
       rate_limited: "You're asking quickly. Please wait a minute and try again.",
       unauthorized: 'The connection check expired. Reload the page and try again.',
@@ -186,9 +211,21 @@ for (const lang of Object.keys(BUNDLES) as Array<keyof typeof BUNDLES>) {
   if (!i18n.hasResourceBundle(lang, NS)) i18n.addResourceBundle(lang, NS, BUNDLES[lang]);
 }
 
+/** 問位置的那一則：使用者按「使用我目前的位置」或「不用了」之前顯示兩個按鈕 */
+interface LocatePrompt {
+  question: string;
+  kinds: NearbyKind[];
+  /** 發問當下的對話（不含這個問題） */
+  history: Array<{ role: 'user' | 'assistant'; content: string }>;
+  state: 'ask' | 'busy' | 'done';
+}
+
 type ChatEntry =
   | { id: number; role: 'user'; text: string }
-  | { id: number; role: 'assistant'; text: string; trains: Array<{ leg: 'outbound' | 'return'; train: AssistantTrain }>; error?: boolean };
+  | { id: number; role: 'assistant'; text: string; trains: Array<{ leg: 'outbound' | 'return'; train: AssistantTrain }>; error?: boolean; locate?: LocatePrompt };
+
+/** 定位結果拿來重算其他種站的時間（分鐘）；只在記憶體裡 */
+const FIX_REUSE_MIN = 2;
 
 interface Props {
   open: boolean;
@@ -258,6 +295,10 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  /** 這次對話的最近站結果（站名與距離），追問時一起送；只在記憶體裡 */
+  const nearbyRef = useRef<NearbyData | null>(null);
+  /** 剛取得的位置，短時間內問別種站時重算用；只在記憶體裡，清除對話就丟掉 */
+  const fixRef = useRef<AssistantFix | null>(null);
 
   const exhausted = quota !== null && quota.remaining <= 0;
   const isMetro = transport === 'metro';
@@ -323,17 +364,93 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
+  const freshNearby = (): NearbyData | null => {
+    const n = nearbyRef.current;
+    if (n && Date.now() - Date.parse(n.at) < (NEARBY_MAX_AGE_MIN - 1) * 60_000) return n;
+    nearbyRef.current = null;
+    return null;
+  };
+  const freshFix = (): AssistantFix | null => {
+    const f = fixRef.current;
+    if (f && Date.now() - f.at.getTime() < FIX_REUSE_MIN * 60_000) return f;
+    fixRef.current = null;
+    return null;
+  };
+  const sayLocal = (text: string) =>
+    setEntries((prev) => [...prev, { id: nextId++, role: 'assistant', text, trains: [] }]);
+  const setLocateState = (id: number, state: LocatePrompt['state']) =>
+    setEntries((prev) => prev.map((e) => (e.id === id && e.role === 'assistant' && e.locate ? { ...e, locate: { ...e.locate, state } } : e)));
+
   const ask = async (question: string) => {
     const text = question.trim();
     if (!text || busy || exhausted) return;
     const context = getContext();
     noteContext(context);
     const history = entries
-      .filter((e) => !(e.role === 'assistant' && e.error))
+      .filter((e) => !(e.role === 'assistant' && (e.error || e.locate)))
       .slice(-8)
       .map((e) => ({ role: e.role, content: e.text }));
     setEntries((prev) => [...prev, { id: nextId++, role: 'user', text }]);
     setInput('');
+
+    // 問位置、問天氣：先在這裡處理（天氣不要位置；要位置先問使用者）
+    const intent = detectLocationIntent(text, transport);
+    if (intent && !nearbyAnsweredByTabs(intent, context)) {
+      if (intent.type === 'weather') { sayLocal(weatherReply(context.lang)); return; }
+      const known = freshNearby();
+      if (known && intent.kinds.every((k) => known.searched.includes(k) && !known.failed.includes(k))) {
+        await send(text, history, { ...context, nearby: known });
+        return;
+      }
+      const blocked = await locationBlocked();
+      if (blocked) { sayLocal(locateFailureReply(blocked, context.lang)); return; }
+      const fix = freshFix();
+      if (fix) { await answerNearby(text, history, intent.kinds, fix); return; }
+      const prompt: LocatePrompt = { question: text, kinds: intent.kinds, history, state: 'ask' };
+      if (await locationAlreadyAllowed()) {
+        await locateAndAnswer(prompt);
+        return;
+      }
+      setEntries((prev) => [...prev, { id: nextId++, role: 'assistant', text: t('locate.ask'), trains: [], locate: prompt }]);
+      return;
+    }
+
+    const nearby = freshNearby();
+    await send(text, history, nearby ? { ...context, nearby } : context);
+  };
+
+  /** 使用者按了「使用我目前的位置」（或權限本來就允許）：定位、算最近的站、再問 */
+  const locateAndAnswer = async (prompt: LocatePrompt, entryId?: number) => {
+    if (busy) return;
+    if (entryId !== undefined) setLocateState(entryId, 'busy');
+    setBusy(true);
+    const result = await locateForAssistant();
+    if (entryId !== undefined) setLocateState(entryId, 'done');
+    if (!result.ok) {
+      setBusy(false);
+      sayLocal(locateFailureReply(result.reason, getContext().lang));
+      return;
+    }
+    fixRef.current = result.fix;
+    await answerNearby(prompt.question, prompt.history, prompt.kinds, result.fix);
+  };
+
+  const declineLocate = (entryId: number) => {
+    setLocateState(entryId, 'done');
+    sayLocal(locateFailureReply('declined' satisfies LocateFailure, getContext().lang));
+  };
+
+  const answerNearby = async (question: string, history: LocatePrompt['history'], kinds: NearbyKind[], fix: AssistantFix) => {
+    setBusy(true);
+    const context = getContext();
+    // 同一個位置之前算過的種類一起留著，追問「那捷運呢」不用再定位
+    const prev = nearbyRef.current && nearbyRef.current.at === fix.at.toISOString() ? nearbyRef.current.searched : [];
+    const nearby = await findNearby(fix, [...kinds, ...prev.filter((k) => !kinds.includes(k))], context.lang === 'zh-TW');
+    nearbyRef.current = nearby;
+    await send(question, history, { ...context, nearby });
+  };
+
+  const send = async (text: string, history: Array<{ role: 'user' | 'assistant'; content: string }>, context: AssistantContext) => {
     setBusy(true);
     abortRef.current?.abort();
     const controller = new AbortController();
@@ -358,6 +475,8 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
     abortRef.current?.abort();
     setBusy(false);
     setEntries([]);
+    nearbyRef.current = null;
+    fixRef.current = null;
     inputRef.current?.focus();
   };
 
@@ -445,6 +564,33 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
               <Bubble role={entry.role} label={entry.role === 'user' ? t('you') : t('bot')} userClass={accent.user} error={entry.role === 'assistant' && entry.error}>
                 {entry.text}
               </Bubble>
+              {entry.role === 'assistant' && entry.locate && entry.locate.state !== 'done' && (
+                <div role="group" aria-label={t('locate.use')} className="ml-1 flex flex-wrap gap-2">
+                  {entry.locate.state === 'busy' ? (
+                    <p className="text-xs text-slate-500 dark:text-slate-400 px-1 animate-pulse motion-reduce:animate-none" role="status">{t('locate.locating')}</p>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => { const p = entry.locate!; void locateAndAnswer(p, entry.id); }}
+                        className={`inline-flex items-center gap-1.5 min-h-9 px-3 py-1.5 rounded-full text-xs font-semibold text-white transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:opacity-50 ${accent.button}`}
+                      >
+                        <LocateFixed className="w-3.5 h-3.5" aria-hidden="true" />
+                        {t('locate.use')}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => declineLocate(entry.id)}
+                        className={`min-h-9 px-3 py-1.5 rounded-full border text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-50 ${accent.chip}`}
+                      >
+                        {t('locate.decline')}
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
               {entry.role === 'assistant' && entry.trains.length > 0 && (
                 <ul className="ml-1 space-y-1.5">
                   {entry.trains.map(({ leg, train }) => (

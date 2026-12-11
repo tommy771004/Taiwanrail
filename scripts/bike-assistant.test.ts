@@ -246,7 +246,8 @@ test('answerLocally: a question about another tab uses that tab, says when it wa
   assert.equal(answerLocally('307 公車還要多久', ctx, NOW), null);
   // 規劃分頁的路線本來就有單車接駁，不轉
   const plan = sanitizeAssistantContext({ lang: 'zh-TW', transport: 'plan', others: [{ at: minutesAgo(4), context: { transport: 'bike', bike: nearby() } }] }, NOW);
-  assert.equal(answerLocally('附近哪裡借得到 YouBike？', plan, NOW)?.text.startsWith('（你'), undefined);
+  // （沒有規劃結果時，這句會被當成「離我最近的 YouBike」，請使用者分享位置；見 assistant-location.test.ts）
+  assert.ok(!answerLocally('附近哪裡借得到 YouBike？', plan, NOW)?.text.startsWith('（你'));
 });
 
 test('guard: facts from other tabs count, but only from those tabs', () => {

@@ -45,9 +45,9 @@ function write(store: Store): void {
   try { sessionStorage.setItem(KEY, JSON.stringify(store)); } catch { /* storage unavailable or full */ }
 }
 
-/** 存之前拿掉不需要的部分：其他分頁和最近搜尋不跟著存，班次截短。 */
+/** 存之前拿掉不需要的部分：其他分頁、最近搜尋和「離我最近的站」不跟著存，班次截短。 */
 function slim(ctx: AssistantContext): AssistantContext {
-  const { others: _others, recent: _recent, ...rest } = ctx;
+  const { others: _others, recent: _recent, nearby: _nearby, ...rest } = ctx;
   return {
     ...rest,
     recent: [],

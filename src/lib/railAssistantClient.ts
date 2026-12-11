@@ -2,7 +2,8 @@
  * railAssistantClient.ts — 瀏覽器端：把 App 目前的查詢結果整理成助理的 context，並呼叫 /api/assistant。
  *
  * 送出去的只有這次查詢的站名、日期、班次（車次、車種、起訖時間、本站顯示的票價、即時誤點、
- * 高鐵座位）與最近搜尋的站名。不送位置、不送 session id。context 每次發問時才組，
+ * 高鐵座位）與最近搜尋的站名。不送座標、不送 session id；使用者在對話裡同意用目前位置時，
+ * 只多送最近的站名與距離（context.nearby，見 assistantLocation.ts）。context 每次發問時才組，
  * 所以誤點、座位這類背景更新的資料一律是發問當下的狀態。
  */
 import type { DailyTimetableOD } from './api';
