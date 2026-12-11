@@ -115,7 +115,8 @@ export async function runRailAssistantHttp(
   }
 
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-  const ctx = sanitizeAssistantContext(body.context);
+  const now = options.now ?? new Date();
+  const ctx = sanitizeAssistantContext(body.context, now);
   const copy = assistantCopy(ctx.lang, ctx.transport);
   const message = typeof body.message === 'string' ? body.message.trim() : '';
   if (!message) return { status: 400, body: { error: 'message is required' }, headers: baseHeaders };
@@ -124,7 +125,6 @@ export async function runRailAssistantHttp(
     return { status: 200, body: { reply }, headers: baseHeaders };
   }
   const history = sanitizeHistory(body.history);
-  const now = options.now ?? new Date();
 
   // 每人每天的上限：每則有效的提問都算一次（規則直接回答的也算）。
   let quotaBody: { limit: number; remaining: number } | undefined;

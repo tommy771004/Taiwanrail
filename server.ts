@@ -142,7 +142,7 @@ async function startServer() {
   });
 
   // Mirrors api/assistant.ts (AI 助理). OPENROUTER_API_KEY comes from .env via dotenv.
-  app.all('/api/assistant', express.json({ limit: '64kb' }), async (req, res) => {
+  app.all('/api/assistant', express.json({ limit: '128kb' }), async (req, res) => {
     const result = await runRailAssistantHttp(
       {
         method: req.method || 'GET',

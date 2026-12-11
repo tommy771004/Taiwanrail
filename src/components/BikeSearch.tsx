@@ -25,6 +25,7 @@ import { logQuery } from '../lib/queryLogger';
 import { taiwanDateString } from '../lib/taiwanDate';
 import { useFillViewport } from '../lib/useFillViewport';
 import BikeMap, { dockLevel, type BikeMode, type MapView } from './BikeMap';
+import type { BikeAssistantData, BikeAssistantDock } from '../lib/bikeAssistant';
 
 const POLL_MS = 60_000;
 const IDLE_STOP_MS = 10 * 60_000;
@@ -87,13 +88,32 @@ function googleWalkUrl(d: BikeDockWithDistance): string {
   return `https://www.google.com/maps/dir/?api=1&destination=${d.lat},${d.lng}&travelmode=walking`;
 }
 
+/** Counts older than this are not handed to the AI assistant (the screen still shows them, labelled). */
+const ASSISTANT_MAX_AGE_MS = 10 * 60_000;
+
+function assistantDock(d: BikeDockWithDistance, zh: boolean, selected: boolean): BikeAssistantDock {
+  const dock: BikeAssistantDock = {
+    name: zh ? d.name : d.nameEn || d.name,
+    area: [bikeAreaName(d.area, zh), zh ? d.district : d.districtEn].filter(Boolean).join(zh ? '' : ', ') || undefined,
+    bikes: d.bikes,
+    docks: d.docks,
+  };
+  if (d.ebikes !== null) dock.ebikes = d.ebikes;
+  if (d.distance !== null) dock.distanceM = Math.round(d.distance);
+  if (d.suspended) dock.suspended = true;
+  if (selected) dock.selected = true;
+  return dock;
+}
+
 interface Props {
   geoCoords?: { lat: number; lon: number } | null;
   /** Network (IP) location from App: orders search results only — never a 「我的位置」 pin. */
   ipLocation?: IpLocation | null;
+  /** AI 助理：BikeSearch 把「讀畫面上的站點」的函式放在這裡；App 在發問時呼叫。 */
+  assistantSource?: { current: (() => BikeAssistantData | null) | null };
 }
 
-export default function BikeSearch({ geoCoords, ipLocation = null }: Props) {
+export default function BikeSearch({ geoCoords, ipLocation = null, assistantSource }: Props) {
   const { t, i18n } = useTranslation();
   const zh = i18n.language !== 'en';
   const nameOf = (d: BikeDockWithDistance) => (zh ? d.name : d.nameEn || d.name);
@@ -402,6 +422,37 @@ export default function BikeSearch({ geoCoords, ipLocation = null }: Props) {
   const loadFailed = active.status === 'error' && !active.data;
 
   const mapFill = useFillViewport(mapBoxRef, view === 'map', { min: 340, max: 760 });
+
+  // AI 助理讀的是畫面上看到的站點（最近的 20 站、點開的那一站、常用站），每次發問時才讀。
+  if (assistantSource) {
+    assistantSource.current = () => {
+      if (!active.data && !favs.length) return null;
+      const age = asOf ? Date.now() - Date.parse(asOf) : 0;
+      const state: BikeAssistantData['state'] = active.status === 'loading' && !active.data ? 'loading'
+        : Number.isFinite(age) && age > ASSISTANT_MAX_AGE_MS ? 'expired'
+        : isStale ? 'stale' : 'ok';
+      const list = docks.slice(0, 20);
+      if (selected && !list.some(d => d.id === selected.id)) list.unshift(selected);
+      return {
+        view: searching ? 'search' : 'nearby',
+        mode,
+        ...(searching && { query: submitted }),
+        ...(!searching && placeWhere && { place: placeWhere }),
+        ...(asOf && { asOf: clockOf(asOf) }),
+        state,
+        ...(active.data?.source === 'taipei' && { source: 'taipei' as const }),
+        docks: list.map(d => assistantDock(d, zh, d.id === selectedId)),
+        // 常用站的車數不跟著輪詢更新，讀取時間不一定是 asOf：不在這次讀數裡的只給站名和距離
+        favs: favs.slice(0, 10).map(f => {
+          const live = docks.find(d => d.id === f.id);
+          if (live) return assistantDock(live, zh, false);
+          const { bikes: _b, docks: _d, ebikes: _e, ...rest } = assistantDock(f, zh, false);
+          return rest;
+        }),
+      };
+    };
+  }
+  useEffect(() => () => { if (assistantSource) assistantSource.current = null; }, [assistantSource]);
   const liveBadge = !active.data ? null : isStale ? (
     <span className="text-xs font-extrabold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-white/10 rounded-full px-2 py-1 whitespace-nowrap">{t('bike.staleBadge', { time: clockOf(asOf) })}</span>
   ) : (

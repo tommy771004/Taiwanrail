@@ -29,6 +29,7 @@
     "test:metro-assistant": "tsx --test scripts/metro-assistant.test.ts",
     "test:plan-assistant": "tsx --test scripts/plan-assistant.test.ts",
     "test:bus-assistant": "tsx --test scripts/bus-assistant.test.ts",
+    "test:bike-assistant": "tsx --test scripts/bike-assistant.test.ts",
     "test:bus-data": "tsx --test scripts/bus-data.test.ts",
     "test:tra-line-transfers": "tsx --test scripts/tra-line-transfers.test.ts",
     "test:vercel-esm": "tsx --test scripts/vercel-esm-import.test.ts",

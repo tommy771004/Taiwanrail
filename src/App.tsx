@@ -65,6 +65,8 @@ import type { AssistantContext } from './lib/railAssistant';
 import type { MetroAssistantData } from './lib/metroAssistant';
 import type { PlanAssistantData } from './lib/planAssistant';
 import type { BusAssistantData } from './lib/busAssistant';
+import type { BikeAssistantData } from './lib/bikeAssistant';
+import { rememberAssistantView, withOtherViews } from './lib/assistantViews';
 
 // Only initialize socket.io on same-origin hosts that actually run the Node server.
 // Serverless hosts (Vercel, Netlify, GH Pages) don't support persistent sockets and
@@ -1762,10 +1764,12 @@ const sortFn = (a: DailyTimetableOD, b: DailyTimetableOD) => {
       recent: recentSearches,
     });
   };
-  const getAssistantContext = useCallback((): AssistantContext => assistantContextRef.current!(), []);
+  // 每次發問都先記下這個分頁的畫面，再接上其他分頁稍早的資料（assistantViews.ts），
+  // 讓人在任何分頁都能問別的功能。
+  const getAssistantContext = useCallback((): AssistantContext => withOtherViews(assistantContextRef.current!()), []);
   // 捷運分頁：MetroSearch 把「讀畫面上的看板或站到站結果」的函式放在這個 ref。
   const metroAssistantSourceRef = useRef<(() => MetroAssistantData | null) | null>(null);
-  const getMetroAssistantContext = useCallback((): AssistantContext => ({
+  const buildMetroAssistantContext = useCallback((): AssistantContext => ({
     lang: i18n.language === 'en' ? 'en' : 'zh-TW',
     transport: 'metro',
     outbound: [],
@@ -1773,9 +1777,10 @@ const sortFn = (a: DailyTimetableOD, b: DailyTimetableOD) => {
     recent: [],
     metro: metroAssistantSourceRef.current?.() ?? undefined,
   }), [i18n]);
+  const getMetroAssistantContext = useCallback((): AssistantContext => withOtherViews(buildMetroAssistantContext()), [buildMetroAssistantContext]);
   // 規劃分頁：JourneyPlanner 把「讀這次規劃到的路線」的函式放在這個 ref。
   const planAssistantSourceRef = useRef<(() => PlanAssistantData | null) | null>(null);
-  const getPlanAssistantContext = useCallback((): AssistantContext => ({
+  const buildPlanAssistantContext = useCallback((): AssistantContext => ({
     lang: i18n.language === 'en' ? 'en' : 'zh-TW',
     transport: 'plan',
     outbound: [],
@@ -1783,9 +1788,10 @@ const sortFn = (a: DailyTimetableOD, b: DailyTimetableOD) => {
     recent: [],
     plan: planAssistantSourceRef.current?.() ?? undefined,
   }), [i18n]);
+  const getPlanAssistantContext = useCallback((): AssistantContext => withOtherViews(buildPlanAssistantContext()), [buildPlanAssistantContext]);
   // 公車分頁：BusSearch 把「讀畫面上的站牌、路線、常用或附近站位」的函式放在這個 ref。
   const busAssistantSourceRef = useRef<(() => BusAssistantData | null) | null>(null);
-  const getBusAssistantContext = useCallback((): AssistantContext => ({
+  const buildBusAssistantContext = useCallback((): AssistantContext => ({
     lang: i18n.language === 'en' ? 'en' : 'zh-TW',
     transport: 'bus',
     outbound: [],
@@ -1793,6 +1799,36 @@ const sortFn = (a: DailyTimetableOD, b: DailyTimetableOD) => {
     recent: [],
     bus: busAssistantSourceRef.current?.() ?? undefined,
   }), [i18n]);
+  const getBusAssistantContext = useCallback((): AssistantContext => withOtherViews(buildBusAssistantContext()), [buildBusAssistantContext]);
+  // 單車分頁：BikeSearch 把「讀畫面上的 YouBike 站點」的函式放在這個 ref。
+  const bikeAssistantSourceRef = useRef<(() => BikeAssistantData | null) | null>(null);
+  const buildBikeAssistantContext = useCallback((): AssistantContext => ({
+    lang: i18n.language === 'en' ? 'en' : 'zh-TW',
+    transport: 'bike',
+    outbound: [],
+    returnTrains: [],
+    recent: [],
+    bike: bikeAssistantSourceRef.current?.() ?? undefined,
+  }), [i18n]);
+  const getBikeAssistantContext = useCallback((): AssistantContext => withOtherViews(buildBikeAssistantContext()), [buildBikeAssistantContext]);
+  // 離開一個分頁（或關掉、重新整理頁面）前，記下那個分頁畫面上的資料，
+  // 之後在別的分頁問助理時才帶得進去。畫面元件在切換後就卸載了，所以要在切換前讀。
+  const rememberTabViewRef = useRef<() => void>(() => {});
+  rememberTabViewRef.current = () => {
+    try {
+      const ctx = mainTab === 'metro' ? buildMetroAssistantContext()
+        : mainTab === 'plan' ? buildPlanAssistantContext()
+        : mainTab === 'bus' ? buildBusAssistantContext()
+        : mainTab === 'bike' ? buildBikeAssistantContext()
+        : assistantContextRef.current?.();
+      if (ctx) rememberAssistantView(ctx);
+    } catch { /* best effort: a failed read just leaves the older view */ }
+  };
+  useEffect(() => {
+    const onHide = () => rememberTabViewRef.current();
+    window.addEventListener('pagehide', onHide);
+    return () => window.removeEventListener('pagehide', onHide);
+  }, []);
   // 公車路線鍵盤蓋住畫面下方時，啟動鈕先收起來
   const [busKeypadOpen, setBusKeypadOpen] = useState(false);
   const closeAssistant = useCallback(() => setAssistantOpen(false), []);
@@ -2210,6 +2246,7 @@ const sortFn = (a: DailyTimetableOD, b: DailyTimetableOD) => {
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
+    rememberTabViewRef.current();
     setMainTab(tab);
     if ((tab === 'train' || tab === 'hsr') && tab !== transportType) {
       // 換運具（台鐵 ↔ 高鐵）：兩邊 StationID 撞號，先在同一次 render 清掉，避免在 transportType
@@ -2400,6 +2437,7 @@ const sortFn = (a: DailyTimetableOD, b: DailyTimetableOD) => {
           <RailAssistant key="metro" open={assistantOpen && mainTab === 'metro'} onClose={closeAssistant} getContext={getMetroAssistantContext} transport="metro" />
           <RailAssistant key="plan" open={assistantOpen && mainTab === 'plan'} onClose={closeAssistant} getContext={getPlanAssistantContext} transport="plan" />
           <RailAssistant key="bus" open={assistantOpen && mainTab === 'bus'} onClose={closeAssistant} getContext={getBusAssistantContext} transport="bus" />
+          <RailAssistant key="bike" open={assistantOpen && mainTab === 'bike'} onClose={closeAssistant} getContext={getBikeAssistantContext} transport="bike" />
         </React.Suspense>
       )}
 
@@ -2588,7 +2626,7 @@ const sortFn = (a: DailyTimetableOD, b: DailyTimetableOD) => {
           {/* 單車 tab: nationwide YouBike docks, map first (self-contained) */}
           {mainTab === 'bike' && (
             <React.Suspense fallback={<div className="py-12 text-center text-sm text-slate-500">{t('bike.loading')}</div>}>
-              <BikeSearch geoCoords={geoCoords} ipLocation={ipLocation} />
+              <BikeSearch geoCoords={geoCoords} ipLocation={ipLocation} assistantSource={bikeAssistantSourceRef} />
             </React.Suspense>
           )}
 
@@ -4211,13 +4249,13 @@ const sortFn = (a: DailyTimetableOD, b: DailyTimetableOD) => {
           </p>
         </div>
       </footer>
-      {/* AI 乘車助理啟動鈕：台鐵／高鐵／捷運／公車／規劃分頁；放左下，避開右下的進站提醒，
+      {/* AI 乘車助理啟動鈕：台鐵／高鐵／捷運／公車／單車／規劃分頁；放左下，避開右下的進站提醒，
           進站提醒展開時再往上讓位。公車路線鍵盤打開時先收起來。 */}
-      {(isRailTab || mainTab === 'metro' || mainTab === 'plan' || (mainTab === 'bus' && !busKeypadOpen)) && !assistantOpen && (
+      {(isRailTab || mainTab === 'metro' || mainTab === 'plan' || mainTab === 'bike' || (mainTab === 'bus' && !busKeypadOpen)) && !assistantOpen && (
         <button
           type="button"
           onClick={() => { setAssistantLoaded(true); setAssistantOpen(true); }}
-          aria-label={mainTab === 'metro' ? t('app.assistant.openLabelMetro') : mainTab === 'plan' ? t('app.assistant.openLabelPlan') : mainTab === 'bus' ? t('app.assistant.openLabelBus') : t('app.assistant.openLabel')}
+          aria-label={mainTab === 'metro' ? t('app.assistant.openLabelMetro') : mainTab === 'plan' ? t('app.assistant.openLabelPlan') : mainTab === 'bus' ? t('app.assistant.openLabelBus') : mainTab === 'bike' ? t('app.assistant.openLabelBike') : t('app.assistant.openLabel')}
           aria-haspopup="dialog"
           className={`fixed left-4 z-[85] flex items-center gap-1.5 min-h-11 pl-3 pr-4 rounded-full shadow-lg border text-sm font-bold text-white transition-[bottom,transform] duration-300 hover:scale-105 active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 ${
             mainTab === 'metro'
@@ -4226,7 +4264,7 @@ const sortFn = (a: DailyTimetableOD, b: DailyTimetableOD) => {
               ? 'bg-emerald-600 hover:bg-emerald-700 border-emerald-500/40 focus-visible:ring-emerald-500'
               : mainTab === 'bus'
               ? 'bg-violet-600 hover:bg-violet-700 border-violet-500/40 focus-visible:ring-violet-500'
-              : transportType === 'hsr'
+              : (mainTab === 'bike' || transportType === 'hsr')
               ? 'bg-orange-600 hover:bg-orange-700 border-orange-500/40 focus-visible:ring-orange-500'
               : 'bg-blue-600 hover:bg-blue-700 border-blue-500/40 focus-visible:ring-blue-500'
           } ${approachingInfo && !isApproachingCollapsed ? 'bottom-[calc(var(--tabbar-space)+11rem)]' : 'bottom-[calc(var(--tabbar-space)+0.5rem)]'}`}

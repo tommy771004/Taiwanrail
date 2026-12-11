@@ -754,8 +754,8 @@ are illustrative — the real files here are the ones below). Key consequences:
 
 ## AI 乘車助理 (`/api/assistant`)
 
-The 「問 AI」 button on the TRA/HSR, metro, 公車 and 規劃 tabs opens `src/components/RailAssistant.tsx` (lazy,
-stays mounted once opened so the chat survives closing it; metro, 公車 and 規劃 each have their own instance,
+The 「問 AI」 button on the TRA/HSR, metro, 公車, 單車 and 規劃 tabs opens `src/components/RailAssistant.tsx` (lazy,
+stays mounted once opened so the chat survives closing it; metro, 公車, 單車 and 規劃 each have their own instance,
 so the chats stay apart). It answers **only from what the rider has on screen**, modelled on the sibling
 RoamJellyWeb "Jelly" assistant:
 
@@ -829,6 +829,34 @@ RoamJellyWeb "Jelly" assistant:
   HH:MM must come from the screen too, so 「每 10 分鐘一班」 is blocked. The launcher hides while the
   route keypad is open (`onKeypadOpenChange`), because the keypad sits under it. No train cards.
   `npm run test:bus-assistant` pins it.
+- **單車 tab** (`transport: 'bike'`, `src/lib/bikeAssistant.ts`, pure). `BikeSearch` puts a reader in
+  App's `bikeAssistantSourceRef` the same way: the docks on screen (nearby or search results, up to
+  20, nearest first, plus the opened dock), 借車／還車 mode, each dock's bikes, e-bikes, empty docks,
+  metres and 暫停營運, the reading time, 'stale' / 'loading', the Taipei backup feed flag and the 常用站.
+  Counts older than 10 minutes are cleared (`state: 'expired'`), never sent as current. Rule answers:
+  哪裡借得到車, 哪裡可以還車, 有電輔車嗎 (the 3 nearest open docks with one), 「X 還有幾台」 (named or
+  opened dock). **There is no YouBike pricing in the data**, so a fare question gets fixed copy with no
+  number and every amount is blocked. The guard also checks **counts** (「N 台／輛／空位」), **metres**
+  (±max(10 m, 5 %)), **km** (±0.1) and walking minutes (75 m a minute, as on screen). No train cards.
+  `npm run test:bike-assistant` pins it, together with the cross-tab rules below.
+- **Any tab can answer about the others** (`src/lib/assistantViews.ts`, browser only). The latest view
+  of each tab is kept in **sessionStorage** (`_rl_ai_views_v1`): only in this browser tab, gone when it
+  closes, never localStorage and never stored server-side. A view is saved when the rider leaves a tab
+  (`switchMainTab`, before the tab's component unmounts), on `pagehide`, and on every question; a
+  screen with nothing to answer from is not saved, so it never overwrites a useful one. Each question
+  sends `context.others` (up to 5 tabs, newest first, ≤ 12 h old, ≈36 000 characters in total). The
+  server re-validates them (no nested `others`, no recent searches), computes each age, and **clears
+  live readings that are too old**: metro board minutes after 2 min, bus ETAs after 5, bike counts
+  after 10, TRA delays and THSR seats after 10; another tab's rail trains are cut to 40 from 30 min ago
+  (today). The system prompt gets a cross-tab section before the grounding rules: every tab is in
+  scope everywhere, and each other-tab block is labelled with its tab, read time and age. A short
+  question that names one other tab (`mentionedTab`: 「捷運」「YouBike」…; 單車接駁 is a 規劃 category and
+  does not count, and the 規劃 tab never diverts) is answered by that tab's rules from its saved view,
+  prefixed 「（你 HH:MM 在X分頁查到的）」, with no train cards; with no saved view it goes to the model,
+  which says so. The guard grounds against the union of this tab and the other tabs' data plus their
+  read times and ages; on TRA/HSR tabs 「N 分」 is checked only when the question names a non-rail tab.
+  **The daily quota is still 10 per device across every tab** (`assistantQuota.ts` keys on the
+  device, not the tab), and rule answers count too.
 - Files: `src/lib/railAssistant.ts` (pure, shared by Function and tests), `railAssistantHttp.ts`
   (handler), `api/assistant.ts` (Vercel) and the mirrored `/api/assistant` route in `server.ts` —
   keep the two in sync. UI strings live in the component's lazily registered `assistant` i18n
