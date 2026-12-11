@@ -14,7 +14,7 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Send, Sparkles, Trash2, X } from 'lucide-react';
 import i18n from '../i18n';
-import { askRailAssistant } from '../lib/railAssistantClient';
+import { askRailAssistant, type AssistantQuota } from '../lib/railAssistantClient';
 import { MAX_MESSAGE_CHARS, durationMinutes, type AssistantContext, type AssistantReply, type AssistantTrain } from '../lib/railAssistant';
 
 const NS = 'assistant';
@@ -36,6 +36,8 @@ const BUNDLES = {
     suggestionsLabel: '建議問題',
     suggestions: { next: '下一班是幾點？', fastest: '哪一班最快？', cheapest: '最便宜的是哪班？', last: '末班車幾點？', howTo: '自強號和區間車差在哪？' },
     disclaimer: 'AI 回答可能出錯，時刻與票價以班次列表和台鐵、高鐵公告為準。',
+    remaining: '今天還能問 {{n}} 次（每天 {{limit}} 次）',
+    exhausted: '今天的 {{limit}} 次已用完，明天再來問。',
     trainNo: '{{no}} 次',
     returnLeg: '回程',
     duration: '{{h}}時{{m}}分',
@@ -65,6 +67,8 @@ const BUNDLES = {
     suggestionsLabel: 'Suggested questions',
     suggestions: { next: 'When is the next train?', fastest: 'Which train is fastest?', cheapest: 'Which train is cheapest?', last: 'When is the last train?', howTo: 'How is a Tze-Chiang different from a Local train?' },
     disclaimer: 'AI can make mistakes. Check times and fares against the train list and official TRA/THSR notices.',
+    remaining: '{{n}} of {{limit}} questions left today',
+    exhausted: "You've used today's {{limit}} questions. Come back tomorrow.",
     trainNo: 'Train {{no}}',
     returnLeg: 'Return',
     duration: '{{h}} h {{m}} min',
@@ -103,9 +107,12 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [hasSearch, setHasSearch] = useState(false);
+  const [quota, setQuota] = useState<AssistantQuota | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+
+  const exhausted = quota !== null && quota.remaining <= 0;
 
   const accent = transport === 'hsr'
     ? { button: 'bg-orange-600 hover:bg-orange-700 focus-visible:ring-orange-500', chip: 'border-orange-200 text-orange-800 hover:bg-orange-50 dark:border-orange-400/30 dark:text-orange-200 dark:hover:bg-orange-400/10', user: 'bg-orange-600 text-white', icon: 'text-orange-600 dark:text-orange-300' }
@@ -134,7 +141,7 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
 
   const ask = async (question: string) => {
     const text = question.trim();
-    if (!text || busy) return;
+    if (!text || busy || exhausted) return;
     const context = getContext();
     setHasSearch(Boolean(context.search));
     const history = entries
@@ -151,9 +158,15 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
     if (controller.signal.aborted) return;
     setBusy(false);
     if (!result.ok) {
+      if (result.reason === 'daily_limit') {
+        setQuota(result.quota);
+        setEntries((prev) => [...prev, { id: nextId++, role: 'assistant', text: result.reply.text, trains: [], error: true }]);
+        return;
+      }
       setEntries((prev) => [...prev, { id: nextId++, role: 'assistant', text: t(`errors.${result.reason}`), trains: [], error: true }]);
       return;
     }
+    if (result.quota) setQuota(result.quota);
     setEntries((prev) => [...prev, { id: nextId++, role: 'assistant', text: result.reply.text, trains: resolveTrains(result.reply, context) }]);
   };
 
@@ -232,7 +245,7 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
                 <button
                   key={key}
                   type="button"
-                  disabled={busy}
+                  disabled={busy || exhausted}
                   onClick={() => ask(t(`suggestions.${key}`))}
                   className={`min-h-9 px-3 py-1.5 rounded-full border text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-50 ${accent.chip}`}
                 >
@@ -259,19 +272,23 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
                   void ask(input);
                 }
               }}
-              placeholder={t('placeholder')}
+              placeholder={exhausted ? t('exhausted', { limit: quota!.limit }) : t('placeholder')}
+              disabled={exhausted}
               className="flex-1 min-h-11 max-h-28 resize-none rounded-2xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-slate-800 px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
             />
             <button
               type="submit"
-              disabled={busy || !input.trim()}
+              disabled={busy || exhausted || !input.trim()}
               aria-label={t('send')}
               className={`w-11 h-11 shrink-0 rounded-full grid place-items-center text-white transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:opacity-40 ${accent.button}`}
             >
               <Send className="w-4 h-4" aria-hidden="true" />
             </button>
           </form>
-          <p className="text-[0.6875rem] leading-4 text-slate-500 dark:text-slate-400">{t('disclaimer')}</p>
+          <p className="text-[0.6875rem] leading-4 text-slate-500 dark:text-slate-400">
+            {quota && <span className="font-semibold text-slate-600 dark:text-slate-300">{exhausted ? t('exhausted', { limit: quota.limit }) : t('remaining', { n: quota.remaining, limit: quota.limit })} </span>}
+            {t('disclaimer')}
+          </p>
         </div>
       </div>
     </div>,

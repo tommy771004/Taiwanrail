@@ -110,9 +110,22 @@ export function buildAssistantContext(input: AssistantContextInput): AssistantCo
   };
 }
 
+/** 今天這個裝置還能問幾則（伺服器回報；沒有就是 undefined）。 */
+export interface AssistantQuota {
+  limit: number;
+  remaining: number;
+}
+
 export type AskResult =
-  | { ok: true; reply: AssistantReply }
+  | { ok: true; reply: AssistantReply; quota?: AssistantQuota }
+  | { ok: false; reason: 'daily_limit'; reply: AssistantReply; quota: AssistantQuota }
   | { ok: false; reason: 'rate_limited' | 'unauthorized' | 'network' | 'server' };
+
+function readQuota(raw: unknown): AssistantQuota | undefined {
+  const q = raw as { limit?: unknown; remaining?: unknown } | null | undefined;
+  if (!q || !Number.isInteger(q.limit) || !Number.isInteger(q.remaining)) return undefined;
+  return { limit: q.limit as number, remaining: Math.max(0, q.remaining as number) };
+}
 
 export async function askRailAssistant(
   message: string,
@@ -129,12 +142,17 @@ export async function askRailAssistant(
       body: JSON.stringify({ message, history, context }),
       signal,
     });
-    if (res.status === 429) return { ok: false, reason: 'rate_limited' };
     if (res.status === 401 || res.status === 403) return { ok: false, reason: 'unauthorized' };
+    const data = (await res.json().catch(() => null)) as { reply?: AssistantReply; error?: string; quota?: unknown } | null;
+    if (res.status === 429) {
+      if (data?.error === 'daily_limit' && data.reply && typeof data.reply.text === 'string') {
+        return { ok: false, reason: 'daily_limit', reply: data.reply, quota: readQuota(data.quota) ?? { limit: 0, remaining: 0 } };
+      }
+      return { ok: false, reason: 'rate_limited' };
+    }
     if (!res.ok) return { ok: false, reason: 'server' };
-    const data = (await res.json().catch(() => null)) as { reply?: AssistantReply } | null;
     if (!data?.reply || typeof data.reply.text !== 'string') return { ok: false, reason: 'server' };
-    return { ok: true, reply: data.reply };
+    return { ok: true, reply: data.reply, quota: readQuota(data.quota) };
   } catch {
     return { ok: false, reason: 'network' };
   }

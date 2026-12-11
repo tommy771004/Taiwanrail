@@ -16,6 +16,7 @@ import { TRAP_PATH_RE, classifyTrapPath, runTrapHttp } from './src/lib/honeypot'
 import { honeypotStoreFromEnv } from './src/lib/honeypotStore';
 import { IP_GEO_CACHE_CONTROL, ipLocationFromHeaders } from './src/lib/ipLocation';
 import { runRailAssistantHttp } from './src/lib/railAssistantHttp';
+import { assistantQuotaStoreFromEnv } from './src/lib/assistantQuota';
 import { allowTransformedInlineScripts } from './scripts/csp-inline-hashes.mjs';
 
 dotenv.config();
@@ -153,7 +154,7 @@ async function startServer() {
         clientKey: clientKeyFrom(req),
         body: req.body,
       },
-      { gateSecret: resolveGateSecret(), apiKey: process.env.OPENROUTER_API_KEY },
+      { gateSecret: resolveGateSecret(), apiKey: process.env.OPENROUTER_API_KEY, quota: assistantQuotaStoreFromEnv() },
     );
     for (const [name, value] of Object.entries(result.headers)) {
       res.setHeader(name, value);

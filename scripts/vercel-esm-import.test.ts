@@ -48,6 +48,7 @@ test('Vercel proxy emitted as native ESM resolves the shared gateway imports', a
         'src/lib/railAssistantHttp.ts',
         'src/lib/railAssistant.ts',
         'src/lib/openrouterClient.ts',
+        'src/lib/assistantQuota.ts',
       ],
 
       outbase: '.',
