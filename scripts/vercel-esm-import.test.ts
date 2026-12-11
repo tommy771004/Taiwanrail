@@ -44,6 +44,10 @@ test('Vercel proxy emitted as native ESM resolves the shared gateway imports', a
         'api/affiliates.ts',
         'api/affiliate-event.ts',
         'src/lib/affiliates.ts',
+        'api/assistant.ts',
+        'src/lib/railAssistantHttp.ts',
+        'src/lib/railAssistant.ts',
+        'src/lib/openrouterClient.ts',
       ],
 
       outbase: '.',
@@ -55,7 +59,7 @@ test('Vercel proxy emitted as native ESM resolves the shared gateway imports', a
 
     // Every Function that imports from src/lib must survive a bare `node` import;
     // a missing `.js` extension only fails at runtime, never at `tsc --noEmit`.
-    const emitted = ['api/proxy.js', 'api/gate.js', 'api/trap.js', 'api/affiliates.js', 'api/affiliate-event.js', 'api/ip-geo.js'].map(
+    const emitted = ['api/proxy.js', 'api/gate.js', 'api/trap.js', 'api/affiliates.js', 'api/affiliate-event.js', 'api/ip-geo.js', 'api/assistant.js'].map(
       (file) => pathToFileURL(join(outputDirectory, file)).href,
     );
     const { stdout } = await execFileAsync(process.execPath, [

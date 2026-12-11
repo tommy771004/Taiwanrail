@@ -191,7 +191,7 @@ The app runs in two different server environments, and code branches on which on
 
 - **Production (Vercel):** static SPA + serverless functions in `api/` (`proxy.ts`, `log.ts`,
   `feedback.ts`, `youbike.ts`, `geocode.ts`, `gate.ts`, `ip-geo.ts`, `affiliates.ts`,
-  `affiliate-event.ts`). `vercel.json`
+  `affiliate-event.ts`, `assistant.ts`). `vercel.json`
   rewrites `/api/tdx/*` → `/api/proxy` and everything non-`/api/` → `/index.html`.
 - **Local dev (`server.ts`):** Express serves Vite in middleware mode AND runs a **Socket.IO**
   server that polls TDX LiveBoard every 30s and pushes `delay-update` events to subscribed station
@@ -752,6 +752,36 @@ are illustrative — the real files here are the ones below). Key consequences:
   `rel="sponsored nofollow noopener noreferrer"`, every card needs its 贊助／合作推薦 label, and
   offer text is never injected as HTML (rows containing `<`/`>` are dropped).
 
+## AI 乘車助理 (`/api/assistant`)
+
+The 「問 AI」 button on the TRA/HSR tabs opens `src/components/RailAssistant.tsx` (lazy, stays
+mounted once opened so the chat survives closing it). It answers **only from the rider's current
+search results**, modelled on the sibling RoamJellyWeb "Jelly" assistant:
+
+- **Context, not a database.** On every question `App.tsx` rebuilds an `AssistantContext` from live
+  state (`buildAssistantContext` in `src/lib/railAssistantClient.ts`): station names, date(s), each
+  train's 車次／車種／dep／arr, the fare the list shows (`getPrice`), live delay (`liveBoard`, today's
+  TRA only), THSR seats, the offline-snapshot time and the recent-search station names. Nothing else
+  (no location, no session id) is sent. The server re-validates it (`sanitizeAssistantContext`).
+- **Rules first.** `answerLocally` answers short single-intent questions (下一班／首班／末班／最快／
+  最便宜／幾班, incl. 回程) straight from the data, with no model call — this keeps working without a key.
+- **Model second.** Anything else goes to OpenRouter **free** models via `src/lib/openrouterClient.ts`
+  (ported from RoamJellyWeb, paid fallback removed) with the data in a delimited block and a scope
+  rule: `rail` / `outside` / `unclear`. Outside and unclear never show model text — they get fixed
+  copy (`assistantCopy`).
+- **Grounding guard.** `findUngroundedFacts` rejects a reply that mentions any HH:MM, NT$ amount or
+  車次 not in the context (delayed times and times the rider typed are allowed); the rider then sees
+  the `guard` copy instead. Train cards under a reply are drawn from the context, never from model text.
+  This is the "never show simulated data" rule applied to AI output — don't loosen it.
+- **Gate + limits.** Same Gate ticket as the other live gateways (`denyUnlessLiveGatewayAllowed`),
+  plus 8 questions／client／minute (`railAssistantHttp.ts`), 300-char questions, 8 history turns,
+  15 s model budget (`vercel.json` gives the Function `maxDuration: 30`).
+- Files: `src/lib/railAssistant.ts` (pure, shared by Function and tests), `railAssistantHttp.ts`
+  (handler), `api/assistant.ts` (Vercel) and the mirrored `/api/assistant` route in `server.ts` —
+  keep the two in sync. UI strings live in the component's lazily registered `assistant` i18n
+  namespace; only the launcher label is in `src/i18n.ts`. `npm run test:rail-assistant` pins the
+  boundary, guard, gate and rate limit.
+
 ## Environment variables (`.env.example`)
 
 - `TDX_CLIENT_ID` / `TDX_CLIENT_SECRET` — required for the server-side proxy and `fetch-data`.
@@ -759,6 +789,8 @@ are illustrative — the real files here are the ones below). Key consequences:
   client-exposed TDX keys).
 - `DATABASE_URL` — Neon Postgres for query logging, feedback and affiliate `Rail_Audit_log` events
   (optional; app works without it).
+- `OPENROUTER_API_KEY` — OpenRouter key for the AI 乘車助理 (free models only). Server-only, never
+  `VITE_*`. Optional: without it the assistant still answers the rule-based questions.
 - `SUP_DATABASE_URL` / `AFFILIATE_PROJECT_NAME` — the shared affiliate DB and this project's
   partition name; see the affiliate section above. Server-only, never `VITE_*`.
 - `APP_URL` / `VITE_APP_URL` — canonical site URL used for sitemaps, hreflang and self-links;
