@@ -816,6 +816,7 @@ search results**, modelled on the sibling RoamJellyWeb "Jelly" assistant:
   `/api/` stay uncached by that rule (`npm run test:request-savings`). Never hand-edit those binaries — re-render them. The manifest ships `any` and
   `maskable` as **separate** files: the master's Taiwan outline touches Android's 80% safe circle,
   so the maskable PNG scales the art down and pads it with the master's background colour.
-- `GEMINI_API_KEY` and the `@google/genai` dependency are leftover Google AI Studio scaffolding
-  (only referenced in `vite.config.ts`'s `define`) — not used by any feature. Don't build on it
-  without checking it's still intended; same category as the unused `vite-plugin-pwa` dep above.
+- `GEMINI_API_KEY` and `@google/genai` (Google AI Studio scaffolding, never used by a feature)
+  were removed, along with the `vite.config.ts` `define` that mapped the key into client code.
+  Never put a secret in Vite `define` or a `VITE_*` var: anything client code reads that way is
+  shipped in the public bundle. AI calls go through a server-only key in an `api/` Function.
