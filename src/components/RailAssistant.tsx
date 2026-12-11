@@ -1,11 +1,12 @@
 /**
- * RailAssistant — 「AI 乘車助理」對話面板（台鐵／高鐵分頁）。
+ * RailAssistant — 「AI 乘車助理」對話面板（台鐵／高鐵／捷運分頁）。
  *
  * 由 App 延後載入：第一次按下啟動鈕才下載這個 chunk，之後保持掛載（關閉只是隱藏），
  * 對話才不會因為關掉面板而消失。context 由 App 的 getContext() 在每次發問時組，
  * 所以回答依據的永遠是發問當下畫面上的查詢結果（含背景更新的誤點與座位）。
  *
  * 回答提到的車次，用 context 裡的真實資料畫成小卡（時間、車種不取自模型的文字）。
+ * 捷運分頁沒有車次，不畫小卡；看的是畫面上的到站看板或站到站結果（`context.metro`）。
  * 字串走 i18next：`assistant` namespace 在這個 chunk 載入時註冊，不進 entry bundle。
  * 規則與回答邊界見 src/lib/railAssistant.ts。
  */
@@ -15,7 +16,8 @@ import { useTranslation } from 'react-i18next';
 import { Send, Sparkles, Trash2, X } from 'lucide-react';
 import i18n from '../i18n';
 import { askRailAssistant, type AssistantQuota } from '../lib/railAssistantClient';
-import { MAX_MESSAGE_CHARS, durationMinutes, type AssistantContext, type AssistantReply, type AssistantTrain } from '../lib/railAssistant';
+import { MAX_MESSAGE_CHARS, durationMinutes, type AssistantContext, type AssistantReply, type AssistantTrain, type AssistantTransport } from '../lib/railAssistant';
+import { metroHasData } from '../lib/metroAssistant';
 
 const NS = 'assistant';
 
@@ -38,6 +40,16 @@ const BUNDLES = {
     disclaimer: 'AI 回答可能出錯，時刻與票價以班次列表和台鐵、高鐵公告為準。',
     remaining: '今天還能問 {{n}} 次（每天 {{limit}} 次）',
     exhausted: '今天的 {{limit}} 次已用完，明天再來問。',
+    metro: {
+      subtitle: '用畫面上的捷運資料回答',
+      placeholder: '問問下一班、末班或票價…',
+      thinking: '正在看畫面上的捷運資料…',
+      greetingBoard: '嗨，我可以根據到站看板回答問題，例如下一班幾分到、首班和末班車幾點。',
+      greetingTrip: '嗨，我可以根據你查的站到站結果回答問題，例如下一班、票價和要坐多久。',
+      greetingNoSearch: '嗨，我可以用畫面上的捷運資料回答問題。先在上方選一個車站，或用「站到站」查起訖站，再來問我。',
+      suggestions: { next: '下一班幾分到？', first: '首班車幾點？', last: '末班車幾點？', fare: '票價多少？', duration: '要坐多久？', howTo: '捷運可以刷悠遊卡嗎？' },
+      disclaimer: 'AI 回答可能出錯，班次與票價以畫面上的資料和營運公司公告為準。擁擠度是歷史資料，不是即時。',
+    },
     trainNo: '{{no}} 次',
     returnLeg: '回程',
     duration: '{{h}}時{{m}}分',
@@ -69,6 +81,16 @@ const BUNDLES = {
     disclaimer: 'AI can make mistakes. Check times and fares against the train list and official TRA/THSR notices.',
     remaining: '{{n}} of {{limit}} questions left today',
     exhausted: "You've used today's {{limit}} questions. Come back tomorrow.",
+    metro: {
+      subtitle: 'Answers from the metro data on screen',
+      placeholder: 'Ask about the next or last train, or the fare…',
+      thinking: 'Reading the metro data on screen…',
+      greetingBoard: 'Hi! I can answer from the arrivals board, such as when the next train comes and the first and last trains.',
+      greetingTrip: 'Hi! I can answer from your station-to-station result, such as the next train, the fare and the ride time.',
+      greetingNoSearch: 'Hi! I answer from the metro data on screen. Pick a station above, or search Station to station, then ask me.',
+      suggestions: { next: 'When is the next train?', first: 'When is the first train?', last: 'When is the last train?', fare: 'How much is the fare?', duration: 'How long is the ride?', howTo: 'Can I pay with an EasyCard?' },
+      disclaimer: 'AI can make mistakes. Check trains and fares against the data on screen and operator notices. Crowding is historical, not live.',
+    },
     trainNo: 'Train {{no}}',
     returnLeg: 'Return',
     duration: '{{h}} h {{m}} min',
@@ -96,7 +118,15 @@ interface Props {
   open: boolean;
   onClose: () => void;
   getContext: () => AssistantContext;
-  transport: 'train' | 'hsr';
+  transport: AssistantTransport;
+}
+
+/** 捷運分頁現在顯示的是看板、站到站結果，還是什麼都還沒有 */
+type MetroView = 'board' | 'trip' | null;
+
+function metroViewOf(context: AssistantContext): MetroView {
+  if (!metroHasData(context.metro)) return null;
+  return context.metro!.mode === 'od' ? 'trip' : 'board';
 }
 
 let nextId = 1;
@@ -107,20 +137,35 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [hasSearch, setHasSearch] = useState(false);
+  const [metroView, setMetroView] = useState<MetroView>(null);
   const [quota, setQuota] = useState<AssistantQuota | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   const exhausted = quota !== null && quota.remaining <= 0;
+  const isMetro = transport === 'metro';
+  /** 捷運分頁有幾句換成捷運的說法 */
+  const tx = (key: 'subtitle' | 'placeholder' | 'thinking' | 'disclaimer') => (isMetro ? t(`metro.${key}`) : t(key));
+  const noteContext = (context: AssistantContext) => {
+    if (isMetro) {
+      const view = metroViewOf(context);
+      setMetroView(view);
+      setHasSearch(view !== null);
+    } else {
+      setHasSearch(Boolean(context.search));
+    }
+  };
 
-  const accent = transport === 'hsr'
+  const accent = isMetro
+    ? { button: 'bg-cyan-600 hover:bg-cyan-700 focus-visible:ring-cyan-500', chip: 'border-cyan-200 text-cyan-800 hover:bg-cyan-50 dark:border-cyan-400/30 dark:text-cyan-200 dark:hover:bg-cyan-400/10', user: 'bg-cyan-600 text-white', icon: 'text-cyan-600 dark:text-cyan-300' }
+    : transport === 'hsr'
     ? { button: 'bg-orange-600 hover:bg-orange-700 focus-visible:ring-orange-500', chip: 'border-orange-200 text-orange-800 hover:bg-orange-50 dark:border-orange-400/30 dark:text-orange-200 dark:hover:bg-orange-400/10', user: 'bg-orange-600 text-white', icon: 'text-orange-600 dark:text-orange-300' }
     : { button: 'bg-blue-600 hover:bg-blue-700 focus-visible:ring-blue-500', chip: 'border-blue-200 text-blue-800 hover:bg-blue-50 dark:border-blue-400/30 dark:text-blue-200 dark:hover:bg-blue-400/10', user: 'bg-blue-600 text-white', icon: 'text-blue-600 dark:text-blue-300' };
 
   useEffect(() => {
     if (!open) return;
-    setHasSearch(Boolean(getContext().search));
+    noteContext(getContext());
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
     document.addEventListener('keydown', onKey);
     const prevOverflow = document.body.style.overflow;
@@ -143,7 +188,7 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
     const text = question.trim();
     if (!text || busy || exhausted) return;
     const context = getContext();
-    setHasSearch(Boolean(context.search));
+    noteContext(context);
     const history = entries
       .filter((e) => !(e.role === 'assistant' && e.error))
       .slice(-8)
@@ -179,7 +224,14 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
 
   if (typeof document === 'undefined' || !open) return null;
 
-  const suggestionKeys = hasSearch ? (['next', 'fastest', 'cheapest', 'last'] as const) : (['howTo'] as const);
+  const suggestions: Array<{ key: string; text: string }> = isMetro
+    ? (metroView === 'board' ? ['next', 'first', 'last'] : metroView === 'trip' ? ['next', 'fare', 'duration', 'last'] : ['howTo'])
+        .map((key) => ({ key, text: t(`metro.suggestions.${key}`) }))
+    : (hasSearch ? ['next', 'fastest', 'cheapest', 'last'] : ['howTo'])
+        .map((key) => ({ key, text: t(`suggestions.${key}`) }));
+  const greeting = isMetro
+    ? t(metroView === 'board' ? 'metro.greetingBoard' : metroView === 'trip' ? 'metro.greetingTrip' : 'metro.greetingNoSearch')
+    : hasSearch ? t('greeting') : t('greetingNoSearch');
 
   return createPortal(
     <div className="fixed inset-0 z-[110] flex items-end md:items-end md:justify-end md:p-6">
@@ -194,7 +246,7 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
           <Sparkles className={`w-5 h-5 mt-0.5 shrink-0 ${accent.icon}`} aria-hidden="true" />
           <div className="flex-1 min-w-0">
             <h2 id="rail-assistant-title" className="text-base font-bold tracking-tight text-slate-900 dark:text-white">{t('title')}</h2>
-            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{t('subtitle')}</p>
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{tx('subtitle')}</p>
           </div>
           {entries.length > 0 && (
             <button
@@ -218,7 +270,7 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
         </header>
 
         <div ref={listRef} className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-4 space-y-3 soft-scrollbar" aria-live="polite">
-          <Bubble role="assistant" label={t('bot')}>{hasSearch ? t('greeting') : t('greetingNoSearch')}</Bubble>
+          <Bubble role="assistant" label={t('bot')}>{greeting}</Bubble>
           {entries.map((entry) => (
             <div key={entry.id} className="space-y-2">
               <Bubble role={entry.role} label={entry.role === 'user' ? t('you') : t('bot')} userClass={accent.user} error={entry.role === 'assistant' && entry.error}>
@@ -234,22 +286,22 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
             </div>
           ))}
           {busy && (
-            <p className="text-xs text-slate-500 dark:text-slate-400 px-1 animate-pulse motion-reduce:animate-none" role="status">{t('thinking')}</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 px-1 animate-pulse motion-reduce:animate-none" role="status">{tx('thinking')}</p>
           )}
         </div>
 
         <div className="border-t border-slate-100 dark:border-white/5 px-4 pt-3 pb-4 space-y-2.5">
           {entries.length === 0 && (
             <div role="group" aria-label={t('suggestionsLabel')} className="flex flex-wrap gap-2">
-              {suggestionKeys.map((key) => (
+              {suggestions.map(({ key, text }) => (
                 <button
                   key={key}
                   type="button"
                   disabled={busy || exhausted}
-                  onClick={() => ask(t(`suggestions.${key}`))}
+                  onClick={() => ask(text)}
                   className={`min-h-9 px-3 py-1.5 rounded-full border text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-50 ${accent.chip}`}
                 >
-                  {t(`suggestions.${key}`)}
+                  {text}
                 </button>
               ))}
             </div>
@@ -272,7 +324,7 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
                   void ask(input);
                 }
               }}
-              placeholder={exhausted ? t('exhausted', { limit: quota!.limit }) : t('placeholder')}
+              placeholder={exhausted ? t('exhausted', { limit: quota!.limit }) : tx('placeholder')}
               disabled={exhausted}
               className="flex-1 min-h-11 max-h-28 resize-none rounded-2xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-slate-800 px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
             />
@@ -287,7 +339,7 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
           </form>
           <p className="text-[0.6875rem] leading-4 text-slate-500 dark:text-slate-400">
             {quota && <span className="font-semibold text-slate-600 dark:text-slate-300">{exhausted ? t('exhausted', { limit: quota.limit }) : t('remaining', { n: quota.remaining, limit: quota.limit })} </span>}
-            {t('disclaimer')}
+            {tx('disclaimer')}
           </p>
         </div>
       </div>
@@ -325,7 +377,7 @@ function Bubble({ role, label, children, userClass, error }: { role: 'user' | 'a
   );
 }
 
-function TrainChip({ train, leg, transport }: { train: AssistantTrain; leg: 'outbound' | 'return'; transport: 'train' | 'hsr' }) {
+function TrainChip({ train, leg, transport }: { train: AssistantTrain; leg: 'outbound' | 'return'; transport: AssistantTransport }) {
   const { t } = useTranslation(NS);
   const minutes = durationMinutes(train);
   const h = Math.floor(minutes / 60);

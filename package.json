@@ -26,6 +26,7 @@
     "test:request-savings": "tsx --test scripts/request-savings.test.ts",
     "test:changelog": "tsx --test scripts/changelog.test.ts",
     "test:rail-assistant": "tsx --test scripts/rail-assistant.test.ts",
+    "test:metro-assistant": "tsx --test scripts/metro-assistant.test.ts",
     "test:bus-data": "tsx --test scripts/bus-data.test.ts",
     "test:tra-line-transfers": "tsx --test scripts/tra-line-transfers.test.ts",
     "test:vercel-esm": "tsx --test scripts/vercel-esm-import.test.ts",

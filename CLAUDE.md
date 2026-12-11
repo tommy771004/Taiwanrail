@@ -754,9 +754,10 @@ are illustrative — the real files here are the ones below). Key consequences:
 
 ## AI 乘車助理 (`/api/assistant`)
 
-The 「問 AI」 button on the TRA/HSR tabs opens `src/components/RailAssistant.tsx` (lazy, stays
-mounted once opened so the chat survives closing it). It answers **only from the rider's current
-search results**, modelled on the sibling RoamJellyWeb "Jelly" assistant:
+The 「問 AI」 button on the TRA/HSR and metro tabs opens `src/components/RailAssistant.tsx` (lazy, stays
+mounted once opened so the chat survives closing it; the metro tab has its own instance, so the two
+chats stay apart). It answers **only from what the rider has on screen**, modelled on the sibling
+RoamJellyWeb "Jelly" assistant:
 
 - **Context, not a database.** On every question `App.tsx` rebuilds an `AssistantContext` from live
   state (`buildAssistantContext` in `src/lib/railAssistantClient.ts`): station names, date(s), each
@@ -788,6 +789,20 @@ search results**, modelled on the sibling RoamJellyWeb "Jelly" assistant:
   table or a 1.5 s timeout falls back to per-instance memory (fails open). This is a speed bump, not
   identity: a new browser, incognito or cleared cookies get a new device quota and a new network a
   new IP quota (each still needs a fresh proof-of-work ticket). Only login can make it one per person.
+- **Metro tab** (`transport: 'metro'`, `src/lib/metroAssistant.ts`, pure). `MetroSearch` puts a
+  reader in App's `metroAssistantSourceRef` (`assistantSource` prop, cleared on unmount); App calls it
+  per question, so the context is whatever the metro tab shows right then and nothing is fetched for
+  it: on 到站看板 the station, each line × direction (heading, platform, the next trains' minutes
+  marked live／表定, today's first/last train, historical crowding level and hour); on 站到站 the
+  stations, fares, ride time, legs, transfers (walk minutes), the scheduled departures (with each
+  leg's times on a transfer trip), 依現場班次 and TDX headways for untimed lines, or "no route". Plus
+  operator alert titles. Rule answers: 下一班／首班／末班 per direction on the board; 下一班／末班／
+  票價／車程／幾班 on 站到站 (first train points to the board, fares/ride time on the board point to
+  站到站). The guard adds a **minutes** check for metro (`findUngroundedMinutes`): every 「N 分」／
+  「N min」 must be a board minute, ride／walk／wait minute, headway, or minutes-until a listed
+  departure (±1, the clock moves between question and answer). No train cards on metro. The copy
+  (`assistantCopy(lang, 'metro')`) talks about 捷運／輕軌 and 看板／站到站. The daily quota is shared
+  with the rail tabs (one count per device). `npm run test:metro-assistant` pins it.
 - Files: `src/lib/railAssistant.ts` (pure, shared by Function and tests), `railAssistantHttp.ts`
   (handler), `api/assistant.ts` (Vercel) and the mirrored `/api/assistant` route in `server.ts` —
   keep the two in sync. UI strings live in the component's lazily registered `assistant` i18n
