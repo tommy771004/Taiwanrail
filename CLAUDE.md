@@ -798,8 +798,9 @@ RoamJellyWeb "Jelly" assistant:
   still has its 24~27 h trains (labelled 今晚). The rule answers and the cross-tab trim use it.
 - **Which search the trains belong to.** App fills station names, date(s) and 單程／來回 from
   `lastSearchMetaRef` (the conditions the shown results were fetched with), never from the pickers,
-  and sends no trains while a search is loading. Old user turns in `history` are cut to 300 characters
-  like a new question, and context text drops `"` so a name cannot close the `"""` data block.
+  and sends no trains while a search is loading. A question is at most 50 characters (`MAX_MESSAGE_CHARS`;
+  the input box stops there and grows to three lines at most), old user turns in `history` are cut
+  to the same length, and context text drops `"` so a name cannot close the `"""` data block.
 - **Gate + limits.** Same Gate ticket as the other live gateways (`denyUnlessLiveGatewayAllowed`),
   plus 8 questions／client／minute (`railAssistantHttp.ts`), 300-char questions, 8 history turns,
   15 s model budget (`vercel.json` gives the Function `maxDuration: 30`).
