@@ -100,6 +100,11 @@ export interface AssistantSearch {
   date: string;
   tripType: 'one-way' | 'round-trip';
   returnDate?: string;
+  /**
+   * 不是畫面上的查詢：問題講了起訖站，瀏覽器自己讀靜態時刻表查的（assistantRouteLookup.ts）。
+   * 這種結果沒有即時誤點與高鐵座位。
+   */
+  lookedUp?: boolean;
 }
 
 export interface AssistantContext {
@@ -175,7 +180,7 @@ const COPY = {
   'zh-TW': {
     outside: '我是本站的乘車小幫手，只回答台鐵、高鐵的搭車問題，以及你在這裡查到的班次。這個問題我沒辦法幫忙，要不要問問你剛查的車次？',
     unclear: '我可以用你剛查到的時刻回答問題，例如「下一班是幾點？」「哪班最快？」「最便宜的是哪班？」，也可以說明台鐵、高鐵怎麼搭、本站怎麼用。',
-    needSearch: '我需要先有查詢結果才能回答班次問題。請在上方選好起訖站和日期，按「搜尋時刻」，再來問我。',
+    needSearch: '我需要知道起訖站才能回答班次問題。可以直接問我「台北到台中下一班幾點」，或在上方選好起訖站和日期按「搜尋時刻」再來問我。',
     noTrains: '這次查詢沒有找到班次，所以我沒有時刻可以參考。可以換個日期或車站再查一次。',
     guard: '這次的回答提到查詢結果裡沒有的時間、票價或車次，為了不給你錯的資訊，我先不顯示。可以換個問法，或直接看下方的班次列表。',
     failed: '我這次沒能順利回答，請再問一次，或換個說法。',
@@ -187,7 +192,7 @@ const COPY = {
   en: {
     outside: "I'm this site's riding helper. I only answer questions about taking TRA and THSR trains and about the trains you looked up here, so I can't help with that one. Want to ask about the trains you just searched?",
     unclear: 'I can answer from the times you just looked up, for example "When is the next train?", "Which one is fastest?" or "Which is cheapest?". I can also explain how TRA and THSR work and how to use this site.',
-    needSearch: 'I need search results before I can answer about trains. Pick your stations and date above, tap Search, then ask me.',
+    needSearch: 'I need your stations before I can answer about trains. Ask me with both of them, like "next train from Taipei to Taichung", or pick them above and tap Search, then ask me.',
     noTrains: 'This search found no trains, so I have no times to go on. Try another date or station.',
     guard: "That answer mentioned a time, fare or train that isn't in your search results, so I'm not showing it in case it's wrong. Try asking another way, or check the train list below.",
     failed: "I couldn't answer that just now. Please ask again or rephrase.",
@@ -301,6 +306,7 @@ export function sanitizeAssistantContext(raw: unknown, now: Date = new Date(), n
       if (tripType === 'round-trip' && typeof s.returnDate === 'string' && DATE_RE.test(s.returnDate)) {
         search.returnDate = s.returnDate;
       }
+      if (s.lookedUp === true && tripType === 'one-way') search.lookedUp = true;
     }
   }
   const recent = !nested && Array.isArray(r.recent)
@@ -768,14 +774,16 @@ function railDataBlock(ctx: AssistantContext): string {
           ? 'Fares are standard-car reserved-seat adult fares (標準車廂對號座全票). Seats: available / limited / full.'
           : 'Fares are adult full fares for each train class as shown on this site.',
         `Search: ${ctx.search.origin} → ${ctx.search.destination}, date ${ctx.search.date}, ${ctx.search.tripType}${ctx.search.returnDate ? `, return ${ctx.search.returnDate}` : ''}`,
-        ctx.snapshotAt ? `These results are an offline snapshot taken at ${ctx.snapshotAt}; say so if you cite them.` : 'These results come from the official timetable (TDX).',
+        ctx.search.lookedUp
+          ? `The app looked these trains up from the official timetable (TDX) for the stations named in the user's question. They are not on the user's screen, so there are no live delays or seat counts for them; never say a train is on time. Under your reply the app shows a button labelled ${ctx.lang === 'en' ? '"Show in search"' : '「帶入查詢」'} that runs this search on the page; you may mention it in one short sentence when the user wants delays, seats or booking.`
+          : ctx.snapshotAt ? `These results are an offline snapshot taken at ${ctx.snapshotAt}; say so if you cite them.` : 'These results come from the official timetable (TDX).',
         `Outbound trains (train no | type | dep-arr | duration | runs from→to | fare | live delay | seats):`,
         ...(ctx.outbound.length ? ctx.outbound.map(compactTrain) : ['(none found)']),
         ...(ctx.search.tripType === 'round-trip'
           ? [`Return trains (${ctx.search.destination} → ${ctx.search.origin}):`, ...(ctx.returnTrains.length ? ctx.returnTrains.map(compactTrain) : ['(none found)'])]
           : []),
       ].join('\n')
-    : `Operator tab: ${operator}\nNo search has been made yet, so there are no train results.`;
+    : `Operator tab: ${operator}\nNo search has been made yet, so there are no train results. The user can either search on the page or ask again naming both stations (for example 台北到台中下一班); the app then looks the trains up for them.`;
 }
 
 /** 某個分頁的資料區塊（給其他分頁的 context 用） */

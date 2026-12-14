@@ -61,6 +61,8 @@ import { getIpLocation, type IpLocation } from './lib/ipLocation';
 import { serviceDateForStationTime } from './lib/stationFootfall';
 import { taiwanDateString, taiwanWeekdayIndex } from './lib/taiwanDate';
 import { buildAssistantContext } from './lib/railAssistantClient';
+import { buildTHSRFareMap, buildTRAFareMap, fareForTrain } from './lib/railFares';
+import type { AssistantRoute } from './lib/assistantRouteLookup';
 import type { AssistantContext } from './lib/railAssistant';
 import type { MetroAssistantData } from './lib/metroAssistant';
 import type { PlanAssistantData } from './lib/planAssistant';
@@ -1364,41 +1366,9 @@ const sortFn = (a: DailyTimetableOD, b: DailyTimetableOD) => {
     if (!originStationId || !destStationId) return;
     try {
       if (transportType === 'hsr') {
-        const fareData = await getTHSRODFare(originStationId, destStationId);
-        const fareArr = Array.isArray(fareData) ? fareData : [];
-        const f0 = fareArr[0]?.Fares?.[0] as any;
-        const faresList = fareArr[0]?.Fares || [];
-        
-        const thsrFares = {
-          standard: faresList.find((f: any) => (f.CabinClass === 1 && f.FareClass === 1) || String(f.TicketType || '').includes('標準'))?.Price,
-          business: faresList.find((f: any) => (f.CabinClass === 2 && f.FareClass === 1) || String(f.TicketType || '').includes('商務'))?.Price,
-          unreserved: faresList.find((f: any) => (f.CabinClass === 3 && f.FareClass === 1) || String(f.TicketType || '').includes('自由'))?.Price,
-        };
-        setFares(thsrFares as Record<string, number>);
-
+        setFares(buildTHSRFareMap(await getTHSRODFare(originStationId, destStationId)));
       } else {
-        const fareData = await getTRAODFare(originStationId, destStationId);
-        const fareMap: Record<string, number> = {};
-        (Array.isArray(fareData) ? fareData : []).forEach(f => {
-          if (f?.TrainType != null) {
-            const typeStr = f.TrainType.toString();
-            
-            const stdFare = f.Fares?.find(x => x.CabinClass === 1 && (x.FareClass === 1 || String(x.TicketType || '').includes('成人')))?.Price 
-                         ?? f.Fares?.find(x => x.CabinClass === 1)?.Price 
-                         ?? f.Fares?.[0]?.Price ?? f.Fares?.[0]?.Fare;
-                         
-            const bizFare = f.Fares?.find(x => x.CabinClass === 2 && (x.FareClass === 1 || String(x.TicketType || '').includes('成人')))?.Price 
-                         ?? f.Fares?.find(x => x.CabinClass === 2)?.Price;
-                         
-            if (stdFare !== undefined) {
-              fareMap[`${typeStr}_standard`] = stdFare;
-              fareMap[typeStr] = stdFare; // Backwards compatible for getPrice
-            }
-            if (bizFare !== undefined) fareMap[`${typeStr}_business`] = bizFare;
-          }
-        });
-        setFares(fareMap);
-
+        setFares(buildTRAFareMap(await getTRAODFare(originStationId, destStationId)));
       }
     } catch (e) {
       console.error('Failed to fetch fare data', e);
@@ -1715,19 +1685,7 @@ const sortFn = (a: DailyTimetableOD, b: DailyTimetableOD) => {
   }, [expandedTrainId, i18n.language, trainStops, selectedDate, returnDate, activeTab, dates, transportType]);
 
   const getPrice = (train: DailyTimetableOD) => {
-    if (transportType === 'hsr') return fares['standard'] ? `NT$ ${fares['standard']}` : '--';
-    
-    const typeId = train.DailyTrainInfo?.TrainTypeID || '';
-    let mappedType = '6'; // default local
-    if (typeId === '1101') mappedType = '1'; // Taroko
-    else if (typeId === '1102') mappedType = '2'; // Puyuma
-    else if (['1100', '1103', '1104', '1105', '1106', '1107', '1108'].includes(typeId)) mappedType = '3'; // Tze-Chiang
-    else if (['1110', '1111', '1114', '1115'].includes(typeId)) mappedType = '4'; // Chu-Kuang
-    else if (['1120'].includes(typeId)) mappedType = '5'; // Fuxing
-    else if (['1131', '1132', '1133'].includes(typeId)) mappedType = '6'; // Local
-    
-    // Taroko/Puyuma/Tze-chiang are often priced the same, fallback if missing
-    const price = fares[`${mappedType}_standard`] || fares[mappedType] || (['1', '2', '3'].includes(mappedType) ? fares['3'] : undefined);
+    const price = fareForTrain(transportType, train, fares);
     return price ? `NT$ ${price}` : '--';
   };
 
@@ -1839,6 +1797,26 @@ const sortFn = (a: DailyTimetableOD, b: DailyTimetableOD) => {
   // 按下啟動鈕時記住它的位置，面板從那裡彈開、收回那裡
   const assistantOriginRef = useRef<DOMRect | null>(null);
   const getAssistantOrigin = useCallback(() => assistantOriginRef.current, []);
+  // 助理自己查的路線按「帶入查詢」：關掉面板，照點最近搜尋的流程帶入起訖站、日期再查詢
+  const applyAssistantRoute = useCallback((route: AssistantRoute) => {
+    const index = Array.from({ length: 14 }, (_, i) => taiwanDateString(i)).indexOf(route.date);
+    setAssistantOpen(false);
+    setMainTab(route.transport);
+    setTransportType(route.transport);
+    setTripType('one-way');
+    setSelectedDate(index <= 0 ? 'today' : index === 1 ? 'tomorrow' : `d${index}`);
+    pendingRecentSearchRef.current = {
+      id: 'assistant',
+      transportType: route.transport,
+      originId: route.originId,
+      destId: route.destId,
+      originName: route.originName,
+      destName: route.destName,
+      tripType: 'one-way',
+      savedAt: Date.now(),
+    };
+    setRecentSearchTick((tick) => tick + 1);
+  }, []);
 
   const calculateDuration = (dep: string, arr: string) => {
     if (!dep || !arr || dep.includes('--') || arr.includes('--')) return '0:0';
@@ -2439,7 +2417,7 @@ const sortFn = (a: DailyTimetableOD, b: DailyTimetableOD) => {
       )}
       {assistantLoaded && (
         <React.Suspense fallback={null}>
-          <RailAssistant key="rail" getOrigin={getAssistantOrigin} open={assistantOpen && isRailTab} onClose={closeAssistant} getContext={getAssistantContext} transport={transportType} />
+          <RailAssistant key="rail" getOrigin={getAssistantOrigin} onApplyRoute={applyAssistantRoute} open={assistantOpen && isRailTab} onClose={closeAssistant} getContext={getAssistantContext} transport={transportType} />
           {/* 捷運另開一個對話，不和台鐵／高鐵的對話混在一起 */}
           <RailAssistant key="metro" getOrigin={getAssistantOrigin} open={assistantOpen && mainTab === 'metro'} onClose={closeAssistant} getContext={getMetroAssistantContext} transport="metro" />
           <RailAssistant key="plan" getOrigin={getAssistantOrigin} open={assistantOpen && mainTab === 'plan'} onClose={closeAssistant} getContext={getPlanAssistantContext} transport="plan" />
