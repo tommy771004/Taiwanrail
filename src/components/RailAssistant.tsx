@@ -18,10 +18,10 @@
  * 字串走 i18next：`assistant` namespace 在這個 chunk 載入時註冊，不進 entry bundle。
  * 規則與回答邊界見 src/lib/railAssistant.ts。
  */
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { ArrowUp, LocateFixed, Sparkles, Trash2, X } from 'lucide-react';
+import { ArrowUp, LocateFixed, MessageCircleMore, Trash2, X } from 'lucide-react';
 import i18n from '../i18n';
 import { askRailAssistant, type AssistantQuota } from '../lib/railAssistantClient';
 import { MAX_MESSAGE_CHARS, durationMinutes, nearbyAnsweredByTabs, type AssistantContext, type AssistantReply, type AssistantTrain, type AssistantTransport } from '../lib/railAssistant';
@@ -50,6 +50,8 @@ const BUNDLES = {
     clear: '清除對話',
     placeholder: '問問你查到的班次…',
     inputLabel: '輸入問題',
+    charsLeft: '還能打 {{n}} 字',
+    charsFull: '最多 {{max}} 字',
     send: '送出',
     you: '你',
     bot: '助理',
@@ -133,6 +135,8 @@ const BUNDLES = {
     clear: 'Clear chat',
     placeholder: 'Ask about the trains you found…',
     inputLabel: 'Your question',
+    charsLeft: '{{n}} characters left',
+    charsFull: '{{max}} characters at most',
     send: 'Send',
     you: 'You',
     bot: 'Assistant',
@@ -278,6 +282,11 @@ type Accent = (typeof ACCENTS)[keyof typeof ACCENTS];
 
 const ICON_BUTTON = 'w-9 h-9 shrink-0 rounded-full grid place-items-center text-slate-500 transition-colors hover:bg-slate-900/5 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-400';
 
+/** 輸入框最多長到幾行 */
+const INPUT_MAX_LINES = 3;
+/** 剩幾個字時開始顯示還能打幾字 */
+const CHARS_HINT_AT = 10;
+
 /** 定位結果拿來重算其他種站的時間（分鐘）；只在記憶體裡 */
 const FIX_REUSE_MIN = 2;
 
@@ -407,6 +416,20 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
   }, [entries, busy]);
 
   useEffect(() => () => abortRef.current?.abort(), []);
+
+  // 輸入框隨字數長高：一行起，最多 INPUT_MAX_LINES 行，再多就在框內捲動。
+  // 用行高算上限，放大文字時一樣是三行；不靠 field-sizing（Safari、Firefox 還不支援）。
+  useLayoutEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    const style = window.getComputedStyle(el);
+    const line = parseFloat(style.lineHeight) || 20;
+    const max = line * INPUT_MAX_LINES + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+    el.style.height = 'auto';
+    const next = Math.min(el.scrollHeight, max);
+    el.style.height = `${next}px`;
+    el.style.overflowY = el.scrollHeight > max + 1 ? 'auto' : 'hidden';
+  }, [input, open]);
 
   const freshNearby = (): NearbyData | null => {
     const n = nearbyRef.current;
@@ -566,6 +589,7 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
     : baseGreeting;
 
   const canSend = !busy && !exhausted && input.trim().length > 0;
+  const charsLeft = Math.max(0, MAX_MESSAGE_CHARS - input.length);
 
   return createPortal(
     <div className="fixed inset-0 z-[110] flex items-end md:items-end md:justify-end md:p-6">
@@ -697,9 +721,10 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
                   void ask(input);
                 }
               }}
+              aria-describedby={charsLeft <= CHARS_HINT_AT ? 'rail-assistant-chars' : undefined}
               placeholder={exhausted ? t('exhausted', { limit: quota!.limit }) : tx('placeholder')}
               disabled={exhausted}
-              className="flex-1 min-w-0 min-h-9 max-h-28 field-sizing-content resize-none bg-transparent py-2 text-[0.9375rem] leading-5 text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-500"
+              className="flex-1 min-w-0 min-h-9 resize-none overflow-y-hidden bg-transparent py-2 text-[0.9375rem] leading-5 text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-500"
             />
             <button
               type="submit"
@@ -712,6 +737,11 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
               <ArrowUp className="w-[1.125rem] h-[1.125rem]" strokeWidth={2.5} aria-hidden="true" />
             </button>
           </form>
+          {charsLeft <= CHARS_HINT_AT && !exhausted && (
+            <p id="rail-assistant-chars" aria-live="polite" className={`mt-1.5 px-3 text-right text-[0.6875rem] font-semibold tabular-nums ${charsLeft === 0 ? 'text-amber-700 dark:text-amber-300' : 'text-slate-500 dark:text-slate-400'}`}>
+              {charsLeft === 0 ? t('charsFull', { max: MAX_MESSAGE_CHARS }) : t('charsLeft', { n: charsLeft })}
+            </p>
+          )}
           <p className="mt-2 px-2 text-center text-[0.6875rem] leading-4 text-slate-500 dark:text-slate-400">
             {exhausted && quota && <span className="font-semibold text-amber-700 dark:text-amber-300">{t('exhausted', { limit: quota.limit })} </span>}
             {tx('disclaimer')}
@@ -732,13 +762,13 @@ function resolveTrains(reply: AssistantReply, context: AssistantContext) {
   });
 }
 
-/** 助理的頭像：分頁配色的圓角方塊加星芒 */
+/** 助理的頭像：分頁配色的圓角方塊加對話泡泡 */
 function Avatar({ accent, size }: { accent: Accent; size: 'sm' | 'lg' }) {
   const box = size === 'lg' ? 'relative w-10 h-10 rounded-2xl' : 'w-7 h-7 rounded-xl';
   const icon = size === 'lg' ? 'w-5 h-5' : 'w-3.5 h-3.5';
   return (
     <div className={`${box} shrink-0 grid place-items-center ring-1 ring-inset ring-white/20 ${accent.solid}`} aria-hidden="true">
-      <Sparkles className={icon} />
+      <MessageCircleMore className={icon} />
     </div>
   );
 }

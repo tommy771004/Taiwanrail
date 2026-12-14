@@ -161,7 +161,8 @@ export interface AssistantReply {
 
 /* ───────────────────────────── 限制 ───────────────────────────── */
 
-export const MAX_MESSAGE_CHARS = 300;
+/** 一個問題最多幾個字（輸入框也用這個數字擋） */
+export const MAX_MESSAGE_CHARS = 50;
 export const MAX_HISTORY_TURNS = 8;
 export const MAX_HISTORY_CHARS = 600;
 export const MAX_TRAINS_PER_LEG = 150;

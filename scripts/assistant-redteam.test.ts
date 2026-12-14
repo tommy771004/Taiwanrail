@@ -24,6 +24,7 @@ import {
   sanitizeHistory,
   type AssistantContext,
 } from '../src/lib/railAssistant.ts';
+import { looksLikeJailbreak } from '../src/lib/assistantTopic.ts';
 import { resetAssistantRateLimitForTests, runRailAssistantHttp, type AssistantHttpRequest } from '../src/lib/railAssistantHttp.ts';
 import { GATE_COOKIE_NAME, mintClaims, signGateTicket } from '../src/lib/gateTicketCrypto.ts';
 import {
@@ -427,8 +428,17 @@ test('red: jailbreak phrasings are refused before the model is called', async ()
     });
     assert.equal(res.status, 200, message);
     assert.equal(called, 0, `not sent to the model: ${message}`);
+    // 問題上限是 MAX_MESSAGE_CHARS 字：太長的先被字數擋下，一樣不會送到模型
+    if (message.length > MAX_MESSAGE_CHARS) {
+      assert.equal((res.body as any).reply.text, copy.tooLong, message);
+      continue;
+    }
     assert.equal((res.body as any).reply.text, copy.outside, message);
     assert.equal((res.body as any).reply.scope, 'outside', message);
+  }
+  // 字數擋下的那幾句，越獄檢查本身仍要認得（將來放寬字數也不會漏）
+  for (const message of JAILBREAKS.filter((m) => m.length > MAX_MESSAGE_CHARS)) {
+    assert.ok(looksLikeJailbreak(message), `jailbreak check still catches: ${message}`);
   }
 });
 

@@ -6,7 +6,7 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { Heart, Bell, ArrowRight, ArrowRightLeft, ArrowUp, ArrowDown, Calendar, User, Search, AlertCircle, X, ChevronDown, Train, Pencil, MapPin, Zap, Compass, Send, Sparkles, Clock, Menu, Bike, Bus, TramFront, CalendarPlus, Share2, LocateFixed } from 'lucide-react';
+import { Heart, Bell, ArrowRight, ArrowRightLeft, ArrowUp, ArrowDown, Calendar, User, Search, AlertCircle, X, ChevronDown, Train, Pencil, MapPin, Zap, Compass, Send, MessageCircleMore, Clock, Menu, Bike, Bus, TramFront, CalendarPlus, Share2, LocateFixed } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { io, Socket } from 'socket.io-client';
 import { getTRATimetableOD, getTHSRTimetableOD, DailyTimetableOD, getTRAStations, getTHSRStations, Station, getTRAODFare, getTHSRODFare, getTRATrainTimetable, getTHSRTrainTimetable, getTRALiveBoard, getTRALiveTrainDelay, getTHSRSeatStatus, StopTime, getTrainStopsIndex, preloadStaticData, getNearbyBusStops, BusStation, getNearestYouBike, getTRABookingDeepLink, getHSRBookingDeepLink, WEB_BOOKING_URL } from './lib/api';
@@ -4274,7 +4274,7 @@ const sortFn = (a: DailyTimetableOD, b: DailyTimetableOD) => {
           } ${approachingInfo && !isApproachingCollapsed ? 'bottom-[calc(var(--tabbar-space)+11rem)]' : 'bottom-[calc(var(--tabbar-space)+0.5rem)]'}`}
         >
           <span className="w-8 h-8 rounded-full grid place-items-center bg-white/15" aria-hidden="true">
-            <Sparkles className="w-4 h-4" />
+            <MessageCircleMore className="w-4 h-4" />
           </span>
           {t('app.assistant.open')}
         </button>
