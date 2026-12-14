@@ -4261,19 +4261,21 @@ const sortFn = (a: DailyTimetableOD, b: DailyTimetableOD) => {
           onClick={() => { setAssistantLoaded(true); setAssistantOpen(true); }}
           aria-label={mainTab === 'metro' ? t('app.assistant.openLabelMetro') : mainTab === 'plan' ? t('app.assistant.openLabelPlan') : mainTab === 'bus' ? t('app.assistant.openLabelBus') : mainTab === 'bike' ? t('app.assistant.openLabelBike') : t('app.assistant.openLabel')}
           aria-haspopup="dialog"
-          className={`fixed left-4 z-[85] flex items-center gap-1.5 min-h-11 pl-3 pr-4 rounded-full shadow-lg border text-sm font-bold text-white transition-[bottom,transform] duration-300 hover:scale-105 active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 ${
+          className={`fixed left-4 z-[85] flex items-center gap-2 min-h-11 pl-1.5 pr-4 rounded-full bg-gradient-to-br ring-1 ring-inset ring-white/20 shadow-lg text-sm font-bold text-white transition-[bottom,transform,box-shadow] duration-300 hover:scale-[1.03] hover:shadow-xl active:scale-95 motion-reduce:transition-none motion-reduce:hover:scale-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 ${
             mainTab === 'metro'
-              ? 'bg-cyan-600 hover:bg-cyan-700 border-cyan-500/40 focus-visible:ring-cyan-500'
+              ? 'from-cyan-700 to-cyan-800 shadow-cyan-900/25 focus-visible:ring-cyan-500'
               : mainTab === 'plan'
-              ? 'bg-emerald-600 hover:bg-emerald-700 border-emerald-500/40 focus-visible:ring-emerald-500'
+              ? 'from-emerald-700 to-emerald-800 shadow-emerald-900/25 focus-visible:ring-emerald-500'
               : mainTab === 'bus'
-              ? 'bg-violet-600 hover:bg-violet-700 border-violet-500/40 focus-visible:ring-violet-500'
+              ? 'from-violet-600 to-violet-700 shadow-violet-900/25 focus-visible:ring-violet-500'
               : (mainTab === 'bike' || transportType === 'hsr')
-              ? 'bg-orange-600 hover:bg-orange-700 border-orange-500/40 focus-visible:ring-orange-500'
-              : 'bg-blue-600 hover:bg-blue-700 border-blue-500/40 focus-visible:ring-blue-500'
+              ? 'from-orange-700 to-orange-800 shadow-orange-900/25 focus-visible:ring-orange-500'
+              : 'from-blue-600 to-blue-700 shadow-blue-900/25 focus-visible:ring-blue-500'
           } ${approachingInfo && !isApproachingCollapsed ? 'bottom-[calc(var(--tabbar-space)+11rem)]' : 'bottom-[calc(var(--tabbar-space)+0.5rem)]'}`}
         >
-          <Sparkles className="w-4 h-4" aria-hidden="true" />
+          <span className="w-8 h-8 rounded-full grid place-items-center bg-white/15" aria-hidden="true">
+            <Sparkles className="w-4 h-4" />
+          </span>
           {t('app.assistant.open')}
         </button>
       )}
