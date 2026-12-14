@@ -31,6 +31,26 @@ html.dark, html.dark body { background-color: #0b1220; }
   }
 }
 
+/* AI 助理面板：從啟動鈕的位置由小變大彈開（像 iOS 的彈簧），收起時縮回去。
+   transform-origin 由 RailAssistant 依啟動鈕位置設定；這裡的值是拿不到時的左下角。
+   彈簧曲線是 response 0.5 s、dampingFraction 0.8 的阻尼彈簧取樣，最高約 1.5% 過衝；
+   不支援 linear() 的瀏覽器用前一行的 cubic-bezier。減少動態時，上面的全域規則把它們縮成一瞬間。 */
+.assistant-pop-in {
+  transform-origin: 2rem calc(100% - 1.5rem);
+  animation: assistant-pop-in 750ms cubic-bezier(0.32, 1.2, 0.4, 1) both, assistant-fade-in 180ms ease-out both;
+  animation: assistant-pop-in 750ms linear(0, 0.042, 0.141, 0.267, 0.399, 0.526, 0.639, 0.735, 0.813, 0.875, 0.922, 0.957, 0.981, 0.997, 1.007, 1.012, 1.015, 1.015, 1.014, 1.012, 1.01, 1.008, 1.007, 1.005, 1.004, 1.002, 1.002, 1.001, 1.001, 1, 1) both, assistant-fade-in 180ms ease-out both;
+}
+.assistant-pop-out {
+  transform-origin: 2rem calc(100% - 1.5rem);
+  animation: assistant-pop-out 240ms cubic-bezier(0.32, 0, 0.67, 0) both, assistant-fade-out 240ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+.assistant-backdrop-in { animation: assistant-fade-in 250ms ease-out both; }
+.assistant-backdrop-out { animation: assistant-fade-out 240ms ease-in both; }
+@keyframes assistant-pop-in { from { transform: scale(0.12); } to { transform: scale(1); } }
+@keyframes assistant-pop-out { from { transform: scale(1); } to { transform: scale(0.12); } }
+@keyframes assistant-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes assistant-fade-out { from { opacity: 1; } to { opacity: 0; } }
+
 /* Soft scrollbar for date pickers etc. */
 .soft-scrollbar::-webkit-scrollbar { height: 4px; width: 4px; }
 .soft-scrollbar::-webkit-scrollbar-track { background: transparent; }

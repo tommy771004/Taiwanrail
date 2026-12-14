@@ -1836,6 +1836,9 @@ const sortFn = (a: DailyTimetableOD, b: DailyTimetableOD) => {
   // 公車路線鍵盤蓋住畫面下方時，啟動鈕先收起來
   const [busKeypadOpen, setBusKeypadOpen] = useState(false);
   const closeAssistant = useCallback(() => setAssistantOpen(false), []);
+  // 按下啟動鈕時記住它的位置，面板從那裡彈開、收回那裡
+  const assistantOriginRef = useRef<DOMRect | null>(null);
+  const getAssistantOrigin = useCallback(() => assistantOriginRef.current, []);
 
   const calculateDuration = (dep: string, arr: string) => {
     if (!dep || !arr || dep.includes('--') || arr.includes('--')) return '0:0';
@@ -2436,12 +2439,12 @@ const sortFn = (a: DailyTimetableOD, b: DailyTimetableOD) => {
       )}
       {assistantLoaded && (
         <React.Suspense fallback={null}>
-          <RailAssistant key="rail" open={assistantOpen && isRailTab} onClose={closeAssistant} getContext={getAssistantContext} transport={transportType} />
+          <RailAssistant key="rail" getOrigin={getAssistantOrigin} open={assistantOpen && isRailTab} onClose={closeAssistant} getContext={getAssistantContext} transport={transportType} />
           {/* 捷運另開一個對話，不和台鐵／高鐵的對話混在一起 */}
-          <RailAssistant key="metro" open={assistantOpen && mainTab === 'metro'} onClose={closeAssistant} getContext={getMetroAssistantContext} transport="metro" />
-          <RailAssistant key="plan" open={assistantOpen && mainTab === 'plan'} onClose={closeAssistant} getContext={getPlanAssistantContext} transport="plan" />
-          <RailAssistant key="bus" open={assistantOpen && mainTab === 'bus'} onClose={closeAssistant} getContext={getBusAssistantContext} transport="bus" />
-          <RailAssistant key="bike" open={assistantOpen && mainTab === 'bike'} onClose={closeAssistant} getContext={getBikeAssistantContext} transport="bike" />
+          <RailAssistant key="metro" getOrigin={getAssistantOrigin} open={assistantOpen && mainTab === 'metro'} onClose={closeAssistant} getContext={getMetroAssistantContext} transport="metro" />
+          <RailAssistant key="plan" getOrigin={getAssistantOrigin} open={assistantOpen && mainTab === 'plan'} onClose={closeAssistant} getContext={getPlanAssistantContext} transport="plan" />
+          <RailAssistant key="bus" getOrigin={getAssistantOrigin} open={assistantOpen && mainTab === 'bus'} onClose={closeAssistant} getContext={getBusAssistantContext} transport="bus" />
+          <RailAssistant key="bike" getOrigin={getAssistantOrigin} open={assistantOpen && mainTab === 'bike'} onClose={closeAssistant} getContext={getBikeAssistantContext} transport="bike" />
         </React.Suspense>
       )}
 
@@ -4258,7 +4261,7 @@ const sortFn = (a: DailyTimetableOD, b: DailyTimetableOD) => {
       {(isRailTab || mainTab === 'metro' || mainTab === 'plan' || mainTab === 'bike' || (mainTab === 'bus' && !busKeypadOpen)) && !assistantOpen && (
         <button
           type="button"
-          onClick={() => { setAssistantLoaded(true); setAssistantOpen(true); }}
+          onClick={(e) => { assistantOriginRef.current = e.currentTarget.getBoundingClientRect(); setAssistantLoaded(true); setAssistantOpen(true); }}
           aria-label={mainTab === 'metro' ? t('app.assistant.openLabelMetro') : mainTab === 'plan' ? t('app.assistant.openLabelPlan') : mainTab === 'bus' ? t('app.assistant.openLabelBus') : mainTab === 'bike' ? t('app.assistant.openLabelBike') : t('app.assistant.openLabel')}
           aria-haspopup="dialog"
           className={`fixed left-4 z-[85] flex items-center gap-2 min-h-11 pl-1.5 pr-4 rounded-full bg-gradient-to-br ring-1 ring-inset ring-white/20 shadow-lg text-sm font-bold text-white transition-[bottom,transform,box-shadow] duration-300 hover:scale-[1.03] hover:shadow-xl active:scale-95 motion-reduce:transition-none motion-reduce:hover:scale-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 ${
