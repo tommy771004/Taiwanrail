@@ -55,6 +55,7 @@ export const CHANGELOG: readonly ChangeDay[] = [
   {
     date: '2026-12-14',
     items: [
+      { kind: 'added', zh: '台鐵、高鐵的「問 AI」不用先搜尋了：問的時候講出起訖站，例如「台北到台中下一班幾點」「明天高鐵左營到台北最晚一班」，助理會直接讀本站的時刻表和票價回答，還能接著問「那最後一班呢」「明天呢」「那到彰化呢」。回答下方有「帶入查詢」按鈕，按了就幫你填好起訖站和日期查詢；誤點和剩餘座位要查詢後才看得到。', en: 'On the TRA and HSR tabs, "Ask AI" no longer needs a search first. Name both stations, such as "next train from Taipei to Taichung" or "last HSR from Zuoying to Taipei tomorrow", and it answers from our timetables and fares. You can follow up with "and the last one?", "what about tomorrow?" or "and to Changhua?". A "Show in search" button under the answer fills in the stations and date and runs the search; delays and free seats show once you search.' },
       { kind: 'changed', zh: '「問 AI」的對話視窗打開時，會從按鈕的位置由小變大彈開，關閉時再縮回按鈕；手機設定「減少動態效果」時不播動畫。', en: 'The "Ask AI" chat now springs open from its button and shrinks back into it when closed. There is no animation when your device is set to reduce motion.' },
       { kind: 'changed', zh: '「問 AI」的輸入框會隨字數長高，最多三行；每個問題最多 50 字，快到上限時會顯示還能打幾字。', en: 'The "Ask AI" text box now grows as you type, up to three lines. Each question can be up to 50 characters, and a counter shows how many are left near the limit.' },
       { kind: 'changed', zh: '「問 AI」的圖示從星星換成對話泡泡，一看就知道是可以聊天問問題的地方。', en: 'The "Ask AI" icon is now a chat bubble instead of sparkles, so it reads as a place to ask questions.' },

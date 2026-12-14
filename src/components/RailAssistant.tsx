@@ -21,11 +21,12 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { ArrowUp, LocateFixed, MessageCircleMore, Trash2, X } from 'lucide-react';
+import { ArrowUp, LocateFixed, MessageCircleMore, Search, Trash2, X } from 'lucide-react';
 import i18n from '../i18n';
 import { askRailAssistant, type AssistantQuota } from '../lib/railAssistantClient';
 import { MAX_MESSAGE_CHARS, durationMinutes, nearbyAnsweredByTabs, type AssistantContext, type AssistantReply, type AssistantTrain, type AssistantTransport } from '../lib/railAssistant';
 import { metroHasData } from '../lib/metroAssistant';
+import { findRoute, lookupRoute, sameAsScreen, type AssistantRoute } from '../lib/assistantRouteLookup';
 import { planHasData } from '../lib/planAssistant';
 import { busHasData, type BusAssistantView } from '../lib/busAssistant';
 import { bikeHasData } from '../lib/bikeAssistant';
@@ -57,11 +58,13 @@ const BUNDLES = {
     bot: '助理',
     thinking: '正在看你的查詢結果…',
     greeting: '嗨，我可以根據你這次查到的時刻回答問題，例如下一班、哪班最快或最便宜。',
-    greetingNoSearch: '嗨，我可以用你查到的時刻回答問題。先在上方選好起訖站並搜尋，再來問我「下一班幾點？」。',
+    greetingNoSearch: '嗨，問我時講出起訖站就好，例如「台北到台中下一班幾點？」，我會直接查時刻表；也可以先在上方搜尋再來問我。',
     suggestionsLabel: '可以這樣問我',
     remainingShort: '今天剩 {{n}} 次',
     exhaustedShort: '今天已用完',
-    suggestions: { next: '下一班是幾點？', fastest: '哪一班最快？', cheapest: '最便宜的是哪班？', last: '末班車幾點？', howTo: '自強號和區間車差在哪？' },
+    suggestions: { next: '下一班是幾點？', fastest: '哪一班最快？', cheapest: '最便宜的是哪班？', last: '末班車幾點？', howTo: '自強號和區間車差在哪？', routeTra: '台北到台中下一班幾點？', routeHsr: '台北到左營最快的是哪班？' },
+    applyRoute: '帶入查詢',
+    applyRouteLabel: '把 {{origin}} → {{destination}} 帶入查詢',
     disclaimer: 'AI 回答可能出錯，時刻與票價以班次列表和台鐵、高鐵公告為準。',
     remaining: '今天還能問 {{n}} 次（每天 {{limit}} 次）',
     exhausted: '今天的 {{limit}} 次已用完，明天再來問。',
@@ -142,11 +145,13 @@ const BUNDLES = {
     bot: 'Assistant',
     thinking: 'Reading your search results…',
     greeting: 'Hi! I can answer from the times you just looked up, such as the next, fastest or cheapest train.',
-    greetingNoSearch: 'Hi! I answer from the times you look up. Pick your stations above and search, then ask me "When is the next train?".',
+    greetingNoSearch: 'Hi! Name both stations when you ask, like "Next train from Taipei to Taichung?", and I will look up the timetable. You can also search above first.',
     suggestionsLabel: 'Try asking',
     remainingShort: '{{n}} left today',
     exhaustedShort: 'None left today',
-    suggestions: { next: 'When is the next train?', fastest: 'Which train is fastest?', cheapest: 'Which train is cheapest?', last: 'When is the last train?', howTo: 'How is a Tze-Chiang different from a Local train?' },
+    suggestions: { next: 'When is the next train?', fastest: 'Which train is fastest?', cheapest: 'Which train is cheapest?', last: 'When is the last train?', howTo: 'How is a Tze-Chiang different from a Local train?', routeTra: 'Next train from Taipei to Taichung?', routeHsr: 'Fastest train from Taipei to Zuoying?' },
+    applyRoute: 'Show in search',
+    applyRouteLabel: 'Show {{origin}} → {{destination}} in the search',
     disclaimer: 'AI can make mistakes. Check times and fares against the train list and official TRA/THSR notices.',
     remaining: '{{n}} of {{limit}} questions left today',
     exhausted: "You've used today's {{limit}} questions. Come back tomorrow.",
@@ -230,7 +235,7 @@ interface LocatePrompt {
 
 type ChatEntry =
   | { id: number; role: 'user'; text: string }
-  | { id: number; role: 'assistant'; text: string; trains: Array<{ leg: 'outbound' | 'return'; train: AssistantTrain }>; error?: boolean; locate?: LocatePrompt };
+  | { id: number; role: 'assistant'; text: string; trains: Array<{ leg: 'outbound' | 'return'; train: AssistantTrain }>; error?: boolean; locate?: LocatePrompt; route?: AssistantRoute };
 
 /**
  * 各分頁的配色（DESIGN.md：台鐵藍、高鐵與單車橘、捷運青、公車紫、規劃綠）。
@@ -296,6 +301,8 @@ interface Props {
   open: boolean;
   /** 啟動鈕的位置：面板從這裡彈開、收回這裡；拿不到就從左下角 */
   getOrigin?: () => DOMRect | null;
+  /** 台鐵／高鐵：把助理自己查的路線帶入上方的查詢（按「帶入查詢」） */
+  onApplyRoute?: (route: AssistantRoute) => void;
   onClose: () => void;
   getContext: () => AssistantContext;
   transport: AssistantTransport;
@@ -347,7 +354,7 @@ function bikeInfoOf(context: AssistantContext): BikeInfo {
 
 let nextId = 1;
 
-export default function RailAssistant({ open, onClose, getContext, transport, getOrigin }: Props) {
+export default function RailAssistant({ open, onClose, getContext, transport, getOrigin, onApplyRoute }: Props) {
   const { t } = useTranslation(NS);
   const [entries, setEntries] = useState<ChatEntry[]>([]);
   const [input, setInput] = useState('');
@@ -371,6 +378,13 @@ export default function RailAssistant({ open, onClose, getContext, transport, ge
   const nearbyRef = useRef<NearbyData | null>(null);
   /** 剛取得的位置，短時間內問別種站時重算用；只在記憶體裡，清除對話就丟掉 */
   const fixRef = useRef<AssistantFix | null>(null);
+  /**
+   * 上一題助理自己查的路線，追問「那最後一班呢」時沿用；screen 是那時畫面上的查詢，
+   * 畫面換了查詢就不再沿用（改用畫面的）。只在記憶體裡，清除對話就丟掉。
+   */
+  const routeRef = useRef<{ route: AssistantRoute; screen: string } | null>(null);
+  /** 清除對話時加一，查到一半的結果就不會掉進新的對話 */
+  const generationRef = useRef(0);
 
   const exhausted = quota !== null && quota.remaining <= 0;
   const isMetro = transport === 'metro';
@@ -492,7 +506,32 @@ export default function RailAssistant({ open, onClose, getContext, transport, ge
     }
 
     const nearby = freshNearby();
-    await send(text, history, nearby ? { ...context, nearby } : context);
+    const withNearby = (ctx: AssistantContext) => (nearby ? { ...ctx, nearby } : ctx);
+    if (transport === 'train' || transport === 'hsr') {
+      const generation = generationRef.current;
+      const looked = await routeContext(text, context, transport);
+      if (generation !== generationRef.current) return;
+      if (looked) { await send(text, history, withNearby(looked.context), looked.route); return; }
+    }
+    await send(text, history, withNearby(context));
+  };
+
+  /** 問題講了起訖站（或接著上一題自己查的路線）：讀靜態時刻表，換掉畫面的查詢結果 */
+  const routeContext = async (text: string, context: AssistantContext, current: 'train' | 'hsr') => {
+    const screen = context.search ? `${context.transport}|${context.search.origin}|${context.search.destination}|${context.search.date}|${context.search.tripType}` : '';
+    const previous = routeRef.current && routeRef.current.screen === screen ? routeRef.current.route : null;
+    setBusy(true);
+    try {
+      const route = await findRoute(text, current, previous, context.lang);
+      if (!route) return null;
+      if (sameAsScreen(route, context)) { routeRef.current = null; return null; }
+      const looked = await lookupRoute(route, context);
+      if (!looked) return null;
+      routeRef.current = { route, screen };
+      return { route, context: looked };
+    } catch {
+      return null;
+    }
   };
 
   /** 使用者按了「使用我目前的位置」（或權限本來就允許）：定位、算最近的站、再問 */
@@ -526,7 +565,7 @@ export default function RailAssistant({ open, onClose, getContext, transport, ge
     await send(question, history, { ...context, nearby });
   };
 
-  const send = async (text: string, history: Array<{ role: 'user' | 'assistant'; content: string }>, context: AssistantContext) => {
+  const send = async (text: string, history: Array<{ role: 'user' | 'assistant'; content: string }>, context: AssistantContext, route?: AssistantRoute) => {
     setBusy(true);
     abortRef.current?.abort();
     const controller = new AbortController();
@@ -544,7 +583,9 @@ export default function RailAssistant({ open, onClose, getContext, transport, ge
       return;
     }
     if (result.quota) setQuota(result.quota);
-    setEntries((prev) => [...prev, { id: nextId++, role: 'assistant', text: result.reply.text, trains: resolveTrains(result.reply, context) }]);
+    // 只有回答在講這段路時才給「帶入查詢」（被擋下、問題不在範圍內就不給）
+    const showRoute = route && result.reply.scope === 'rail' && result.reply.source !== 'guard';
+    setEntries((prev) => [...prev, { id: nextId++, role: 'assistant', text: result.reply.text, trains: resolveTrains(result.reply, context), ...(showRoute && { route }) }]);
   };
 
   const clear = () => {
@@ -553,6 +594,8 @@ export default function RailAssistant({ open, onClose, getContext, transport, ge
     setEntries([]);
     nearbyRef.current = null;
     fixRef.current = null;
+    routeRef.current = null;
+    generationRef.current += 1;
     inputRef.current?.focus();
   };
 
@@ -599,7 +642,7 @@ export default function RailAssistant({ open, onClose, getContext, transport, ge
     : isMetro
     ? (metroView === 'board' ? ['next', 'first', 'last'] : metroView === 'trip' ? ['next', 'fare', 'duration', 'last'] : ['howTo'])
         .map((key) => ({ key, text: t(`metro.suggestions.${key}`) }))
-    : (hasSearch ? ['next', 'fastest', 'cheapest', 'last'] : ['howTo'])
+    : (hasSearch ? ['next', 'fastest', 'cheapest', 'last'] : [transport === 'hsr' ? 'routeHsr' : 'routeTra', 'howTo'])
         .map((key) => ({ key, text: t(`suggestions.${key}`) }));
   const baseGreeting = isBike
     ? t(bikeInfo ? 'bike.greeting' : 'bike.greetingNoSearch')
@@ -721,6 +764,17 @@ export default function RailAssistant({ open, onClose, getContext, transport, ge
                     <li key={`${leg}-${train.no}`}><TrainChip train={train} leg={leg} accent={accent} /></li>
                   ))}
                 </ul>
+              )}
+              {entry.route && onApplyRoute && (
+                <button
+                  type="button"
+                  onClick={() => onApplyRoute(entry.route!)}
+                  aria-label={t('applyRouteLabel', { origin: entry.route.originName, destination: entry.route.destName })}
+                  className={`inline-flex items-center gap-1.5 min-h-10 px-3.5 py-2 rounded-full border text-[0.8125rem] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 ${accent.chip}`}
+                >
+                  <Search className="w-4 h-4" aria-hidden="true" />
+                  {t('applyRoute')}
+                </button>
               )}
             </AssistantRow>
           ))}

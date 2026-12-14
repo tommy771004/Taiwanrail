@@ -765,6 +765,22 @@ RoamJellyWeb "Jelly" assistant:
   TRA only), THSR seats, the offline-snapshot time and the recent-search station names. Nothing else
   (no coordinates, no session id) is sent; the one exception is `context.nearby` (station names and
   distances only, see 「離我最近的站」 below). The server re-validates it (`sanitizeAssistantContext`).
+- **Asking without a search (TRA/HSR only).** When a question names exactly two stations
+  (「台北到台中下一班」, 「明天高鐵左營到台北」), `RailAssistant` looks the route up itself before
+  sending: `src/lib/assistantRouteQuestion.ts` (pure, `npm run test:assistant-route`) finds the
+  operator (高鐵／台鐵 words, else the current tab), the stations (臺 folded to 台, longest name wins,
+  高鐵「高雄」= 左營, 「到 A 從 B」 swapped; three or one station → no guess) and the date (明天／後天／
+  週五／下週五／12/20; not within the 14 pickable days, or unreadable → no lookup), and
+  `src/lib/assistantRouteLookup.ts` reads the same static getters a search uses (`getTRATimetableOD` /
+  `getTHSRTimetableOD` + the fare files) and builds the context with `search.lookedUp = true` (kept by
+  the sanitizer for one-way only). Fares go through `src/lib/railFares.ts`, which App's `getPrice`
+  uses too, so both show the same price. Looked-up trains have **no live delays or seats**; the prompt
+  says so and never lets the model call them on time. Follow-ups (「那最後一班呢」「明天呢」「那到彰化呢」
+  「從板橋呢」) reuse the last looked-up route until the on-screen search changes; a route equal to the
+  on-screen search uses the screen data. Still one model call per question, no extra TDX call beyond
+  what the getters already do. The 「帶入查詢」 button under such an answer calls App's
+  `applyAssistantRoute`, which closes the panel and runs the recent-search fill→search flow.
+  Metro, 公車, 單車 and 規劃 are unchanged: they still answer from the screen.
 - **Rules first.** `answerLocally` answers short single-intent questions (下一班／首班／末班／最快／
   最便宜／幾班, incl. 回程) straight from the data, with no model call — this keeps working without a key.
 - **Model second.** Anything else goes to OpenRouter **free** models via `src/lib/openrouterClient.ts`
