@@ -283,6 +283,8 @@ type Accent = (typeof ACCENTS)[keyof typeof ACCENTS];
 const ICON_BUTTON = 'w-9 h-9 shrink-0 rounded-full grid place-items-center text-slate-500 transition-colors hover:bg-slate-900/5 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-400';
 
 /** 輸入框最多長到幾行 */
+/** 收起動畫 240ms；animationend 沒來時多等一點再拿掉 */
+const CLOSE_FALLBACK_MS = 400;
 const INPUT_MAX_LINES = 3;
 /** 剩幾個字時開始顯示還能打幾字 */
 const CHARS_HINT_AT = 10;
@@ -292,6 +294,8 @@ const FIX_REUSE_MIN = 2;
 
 interface Props {
   open: boolean;
+  /** 啟動鈕的位置：面板從這裡彈開、收回這裡；拿不到就從左下角 */
+  getOrigin?: () => DOMRect | null;
   onClose: () => void;
   getContext: () => AssistantContext;
   transport: AssistantTransport;
@@ -343,7 +347,7 @@ function bikeInfoOf(context: AssistantContext): BikeInfo {
 
 let nextId = 1;
 
-export default function RailAssistant({ open, onClose, getContext, transport }: Props) {
+export default function RailAssistant({ open, onClose, getContext, transport, getOrigin }: Props) {
   const { t } = useTranslation(NS);
   const [entries, setEntries] = useState<ChatEntry[]>([]);
   const [input, setInput] = useState('');
@@ -355,6 +359,11 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
   const [bikeInfo, setBikeInfo] = useState<BikeInfo>(null);
   const [otherTabs, setOtherTabs] = useState<AssistantTransport[]>([]);
   const [quota, setQuota] = useState<AssistantQuota | null>(null);
+  // open 變 false 時先留在畫面上播收起動畫，播完才拿掉
+  const [shown, setShown] = useState(open);
+  if (open && !shown) setShown(true);
+  const closing = shown && !open;
+  const panelRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -547,7 +556,25 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
     inputRef.current?.focus();
   };
 
-  if (typeof document === 'undefined' || !open) return null;
+  // 收起動畫萬一沒觸發 animationend（分頁在背景等），時間到也拿掉
+  useEffect(() => {
+    if (!closing) return;
+    const timer = window.setTimeout(() => setShown(false), CLOSE_FALLBACK_MS);
+    return () => window.clearTimeout(timer);
+  }, [closing]);
+
+  // 縮放的中心放在啟動鈕上，看起來像從按鈕長出來（offsetLeft/Top 不受 transform 影響）
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    if (!open || !panel) return;
+    const from = getOrigin?.();
+    if (!from) { panel.style.transformOrigin = ''; return; }
+    const x = from.left + from.width / 2 - panel.offsetLeft;
+    const y = from.top + from.height / 2 - panel.offsetTop;
+    panel.style.transformOrigin = `${Math.round(x)}px ${Math.round(y)}px`;
+  }, [open, shown, getOrigin]);
+
+  if (typeof document === 'undefined' || !shown) return null;
 
   const busSuggestionKeys = (): string[] => {
     switch (busInfo?.view) {
@@ -592,13 +619,15 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
   const charsLeft = Math.max(0, MAX_MESSAGE_CHARS - input.length);
 
   return createPortal(
-    <div className="fixed inset-0 z-[110] flex items-end md:items-end md:justify-end md:p-6">
-      <div className="absolute inset-0 bg-slate-950/40 backdrop-blur-sm animate-in fade-in duration-200" onClick={onClose} aria-hidden="true" />
+    <div className={`fixed inset-0 z-[110] flex items-end md:items-end md:justify-end md:p-6 ${closing ? 'pointer-events-none' : ''}`} inert={closing}>
+      <div className={`absolute inset-0 bg-slate-950/40 backdrop-blur-sm ${closing ? 'assistant-backdrop-out' : 'assistant-backdrop-in'}`} onClick={onClose} aria-hidden="true" />
       <div
+        ref={panelRef}
+        onAnimationEnd={(e) => { if (closing && e.target === e.currentTarget && e.animationName === 'assistant-pop-out') setShown(false); }}
         role="dialog"
         aria-modal="true"
         aria-labelledby="rail-assistant-title"
-        className="relative w-full md:w-[440px] h-[88vh] md:h-[680px] md:max-h-[calc(100vh-3rem)] flex flex-col rounded-t-[1.75rem] md:rounded-[1.75rem] bg-slate-50 dark:bg-slate-950 ring-1 ring-slate-900/10 dark:ring-white/10 shadow-2xl shadow-slate-900/25 animate-in fade-in slide-in-from-bottom-6 duration-200 overflow-hidden pb-[env(safe-area-inset-bottom)]"
+        className={`relative w-full md:w-[440px] h-[88vh] md:h-[680px] md:max-h-[calc(100vh-3rem)] flex flex-col rounded-t-[1.75rem] md:rounded-[1.75rem] bg-slate-50 dark:bg-slate-950 ring-1 ring-slate-900/10 dark:ring-white/10 shadow-2xl shadow-slate-900/25 overflow-hidden ${closing ? 'assistant-pop-out' : 'assistant-pop-in'} pb-[env(safe-area-inset-bottom)]`}
       >
         <header className="relative flex items-center gap-3 px-4 pt-4 pb-3.5 bg-white dark:bg-slate-900 border-b border-slate-200/70 dark:border-white/5">
           <div className={`pointer-events-none absolute inset-0 bg-gradient-to-b ${accent.wash} to-transparent`} aria-hidden="true" />
