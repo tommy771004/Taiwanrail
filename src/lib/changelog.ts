@@ -53,6 +53,12 @@ export function changelogBundle(lang: ChangelogLang): Record<string, Record<stri
 
 export const CHANGELOG: readonly ChangeDay[] = [
   {
+    date: '2026-12-14',
+    items: [
+      { kind: 'changed', zh: '「問 AI」對話視窗換了新樣子：標題旁直接顯示今天還能問幾次，建議問題放進對話裡，回答前有等候動畫，提到的車次改成更好讀的小卡，輸入框和送出鍵合成一條。按鈕與白字的顏色也調深一些，在戶外比較看得清楚。', en: 'The "Ask AI" chat has a new look. How many questions you have left today now sits next to the title, suggested questions appear in the chat, a typing indicator shows while it answers, trains it mentions are easier-to-read cards, and the text box and send button are one bar. Buttons with white text are a little darker so they are easier to read outdoors.' },
+    ],
+  },
+  {
     date: '2026-12-11',
     items: [
       { kind: 'added', zh: '台鐵、高鐵分頁新增「問 AI」乘車助理：用你這次查到的時刻回答「下一班幾點」「哪班最快、最便宜」「回程末班車」這類問題，回答裡的車次會附上時間與誤點；只談台灣的鐵路乘車，不會自己編出時刻或票價，還沒查詢時會請你先搜尋。每台裝置每天可以問 10 次，台灣時間 0 點重算。', en: 'TRA and HSR tabs now have an "Ask AI" riding assistant. It answers from the times you just looked up, such as the next train, the fastest or cheapest one, or the last train back, and shows each train it mentions with its times and delay. It only covers rail travel in Taiwan, never makes up times or fares, and asks you to search first if you have not. Each device can ask 10 questions a day, reset at midnight Taiwan time.' },

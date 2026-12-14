@@ -21,7 +21,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { LocateFixed, Send, Sparkles, Trash2, X } from 'lucide-react';
+import { ArrowUp, LocateFixed, Sparkles, Trash2, X } from 'lucide-react';
 import i18n from '../i18n';
 import { askRailAssistant, type AssistantQuota } from '../lib/railAssistantClient';
 import { MAX_MESSAGE_CHARS, durationMinutes, nearbyAnsweredByTabs, type AssistantContext, type AssistantReply, type AssistantTrain, type AssistantTransport } from '../lib/railAssistant';
@@ -56,7 +56,9 @@ const BUNDLES = {
     thinking: '正在看你的查詢結果…',
     greeting: '嗨，我可以根據你這次查到的時刻回答問題，例如下一班、哪班最快或最便宜。',
     greetingNoSearch: '嗨，我可以用你查到的時刻回答問題。先在上方選好起訖站並搜尋，再來問我「下一班幾點？」。',
-    suggestionsLabel: '建議問題',
+    suggestionsLabel: '可以這樣問我',
+    remainingShort: '今天剩 {{n}} 次',
+    exhaustedShort: '今天已用完',
     suggestions: { next: '下一班是幾點？', fastest: '哪一班最快？', cheapest: '最便宜的是哪班？', last: '末班車幾點？', howTo: '自強號和區間車差在哪？' },
     disclaimer: 'AI 回答可能出錯，時刻與票價以班次列表和台鐵、高鐵公告為準。',
     remaining: '今天還能問 {{n}} 次（每天 {{limit}} 次）',
@@ -137,7 +139,9 @@ const BUNDLES = {
     thinking: 'Reading your search results…',
     greeting: 'Hi! I can answer from the times you just looked up, such as the next, fastest or cheapest train.',
     greetingNoSearch: 'Hi! I answer from the times you look up. Pick your stations above and search, then ask me "When is the next train?".',
-    suggestionsLabel: 'Suggested questions',
+    suggestionsLabel: 'Try asking',
+    remainingShort: '{{n}} left today',
+    exhaustedShort: 'None left today',
     suggestions: { next: 'When is the next train?', fastest: 'Which train is fastest?', cheapest: 'Which train is cheapest?', last: 'When is the last train?', howTo: 'How is a Tze-Chiang different from a Local train?' },
     disclaimer: 'AI can make mistakes. Check times and fares against the train list and official TRA/THSR notices.',
     remaining: '{{n}} of {{limit}} questions left today',
@@ -223,6 +227,56 @@ interface LocatePrompt {
 type ChatEntry =
   | { id: number; role: 'user'; text: string }
   | { id: number; role: 'assistant'; text: string; trains: Array<{ leg: 'outbound' | 'return'; train: AssistantTrain }>; error?: boolean; locate?: LocatePrompt };
+
+/**
+ * 各分頁的配色（DESIGN.md：台鐵藍、高鐵與單車橘、捷運青、公車紫、規劃綠）。
+ * 白字底色用 600～800 的深色段，小字也達 WCAG AA 4.5:1；class 寫成完整字串，Tailwind 才掃得到。
+ */
+const ACCENTS = {
+  blue: {
+    solid: 'bg-gradient-to-br from-blue-600 to-blue-700 text-white shadow-sm shadow-blue-700/25 hover:from-blue-700 hover:to-blue-800 focus-visible:ring-blue-500',
+    chip: 'border-blue-200/80 bg-blue-50/70 text-blue-800 hover:border-blue-300 hover:bg-blue-100/80 dark:border-blue-400/25 dark:bg-blue-400/10 dark:text-blue-200 dark:hover:bg-blue-400/15',
+    wash: 'from-blue-50 dark:from-blue-500/10',
+    focus: 'focus-within:border-blue-400 focus-within:ring-blue-500/15 dark:focus-within:border-blue-400/60',
+    dot: 'bg-blue-500 dark:bg-blue-300',
+    rail: 'bg-blue-600 dark:bg-blue-400',
+  },
+  orange: {
+    solid: 'bg-gradient-to-br from-orange-700 to-orange-800 text-white shadow-sm shadow-orange-700/25 hover:from-orange-800 hover:to-orange-900 focus-visible:ring-orange-500',
+    chip: 'border-orange-200/80 bg-orange-50/70 text-orange-800 hover:border-orange-300 hover:bg-orange-100/80 dark:border-orange-400/25 dark:bg-orange-400/10 dark:text-orange-200 dark:hover:bg-orange-400/15',
+    wash: 'from-orange-50 dark:from-orange-500/10',
+    focus: 'focus-within:border-orange-400 focus-within:ring-orange-500/15 dark:focus-within:border-orange-400/60',
+    dot: 'bg-orange-500 dark:bg-orange-300',
+    rail: 'bg-orange-600 dark:bg-orange-400',
+  },
+  cyan: {
+    solid: 'bg-gradient-to-br from-cyan-700 to-cyan-800 text-white shadow-sm shadow-cyan-700/25 hover:from-cyan-800 hover:to-cyan-900 focus-visible:ring-cyan-500',
+    chip: 'border-cyan-200/80 bg-cyan-50/70 text-cyan-800 hover:border-cyan-300 hover:bg-cyan-100/80 dark:border-cyan-400/25 dark:bg-cyan-400/10 dark:text-cyan-200 dark:hover:bg-cyan-400/15',
+    wash: 'from-cyan-50 dark:from-cyan-500/10',
+    focus: 'focus-within:border-cyan-400 focus-within:ring-cyan-500/15 dark:focus-within:border-cyan-400/60',
+    dot: 'bg-cyan-500 dark:bg-cyan-300',
+    rail: 'bg-cyan-600 dark:bg-cyan-400',
+  },
+  emerald: {
+    solid: 'bg-gradient-to-br from-emerald-700 to-emerald-800 text-white shadow-sm shadow-emerald-700/25 hover:from-emerald-800 hover:to-emerald-900 focus-visible:ring-emerald-500',
+    chip: 'border-emerald-200/80 bg-emerald-50/70 text-emerald-800 hover:border-emerald-300 hover:bg-emerald-100/80 dark:border-emerald-400/25 dark:bg-emerald-400/10 dark:text-emerald-200 dark:hover:bg-emerald-400/15',
+    wash: 'from-emerald-50 dark:from-emerald-500/10',
+    focus: 'focus-within:border-emerald-400 focus-within:ring-emerald-500/15 dark:focus-within:border-emerald-400/60',
+    dot: 'bg-emerald-500 dark:bg-emerald-300',
+    rail: 'bg-emerald-600 dark:bg-emerald-400',
+  },
+  violet: {
+    solid: 'bg-gradient-to-br from-violet-600 to-violet-700 text-white shadow-sm shadow-violet-700/25 hover:from-violet-700 hover:to-violet-800 focus-visible:ring-violet-500',
+    chip: 'border-violet-200/80 bg-violet-50/70 text-violet-800 hover:border-violet-300 hover:bg-violet-100/80 dark:border-violet-400/25 dark:bg-violet-400/10 dark:text-violet-200 dark:hover:bg-violet-400/15',
+    wash: 'from-violet-50 dark:from-violet-500/10',
+    focus: 'focus-within:border-violet-400 focus-within:ring-violet-500/15 dark:focus-within:border-violet-400/60',
+    dot: 'bg-violet-500 dark:bg-violet-300',
+    rail: 'bg-violet-600 dark:bg-violet-400',
+  },
+} as const;
+type Accent = (typeof ACCENTS)[keyof typeof ACCENTS];
+
+const ICON_BUTTON = 'w-9 h-9 shrink-0 rounded-full grid place-items-center text-slate-500 transition-colors hover:bg-slate-900/5 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-400';
 
 /** 定位結果拿來重算其他種站的時間（分鐘）；只在記憶體裡 */
 const FIX_REUSE_MIN = 2;
@@ -331,17 +385,7 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
     }
   };
 
-  const accent = isBike
-    ? { button: 'bg-orange-600 hover:bg-orange-700 focus-visible:ring-orange-500', chip: 'border-orange-200 text-orange-800 hover:bg-orange-50 dark:border-orange-400/30 dark:text-orange-200 dark:hover:bg-orange-400/10', user: 'bg-orange-600 text-white', icon: 'text-orange-600 dark:text-orange-300' }
-    : isBus
-    ? { button: 'bg-violet-600 hover:bg-violet-700 focus-visible:ring-violet-500', chip: 'border-violet-200 text-violet-800 hover:bg-violet-50 dark:border-violet-400/30 dark:text-violet-200 dark:hover:bg-violet-400/10', user: 'bg-violet-600 text-white', icon: 'text-violet-600 dark:text-violet-300' }
-    : isPlan
-    ? { button: 'bg-emerald-600 hover:bg-emerald-700 focus-visible:ring-emerald-500', chip: 'border-emerald-200 text-emerald-800 hover:bg-emerald-50 dark:border-emerald-400/30 dark:text-emerald-200 dark:hover:bg-emerald-400/10', user: 'bg-emerald-600 text-white', icon: 'text-emerald-600 dark:text-emerald-300' }
-    : isMetro
-    ? { button: 'bg-cyan-600 hover:bg-cyan-700 focus-visible:ring-cyan-500', chip: 'border-cyan-200 text-cyan-800 hover:bg-cyan-50 dark:border-cyan-400/30 dark:text-cyan-200 dark:hover:bg-cyan-400/10', user: 'bg-cyan-600 text-white', icon: 'text-cyan-600 dark:text-cyan-300' }
-    : transport === 'hsr'
-    ? { button: 'bg-orange-600 hover:bg-orange-700 focus-visible:ring-orange-500', chip: 'border-orange-200 text-orange-800 hover:bg-orange-50 dark:border-orange-400/30 dark:text-orange-200 dark:hover:bg-orange-400/10', user: 'bg-orange-600 text-white', icon: 'text-orange-600 dark:text-orange-300' }
-    : { button: 'bg-blue-600 hover:bg-blue-700 focus-visible:ring-blue-500', chip: 'border-blue-200 text-blue-800 hover:bg-blue-50 dark:border-blue-400/30 dark:text-blue-200 dark:hover:bg-blue-400/10', user: 'bg-blue-600 text-white', icon: 'text-blue-600 dark:text-blue-300' };
+  const accent = ACCENTS[isBike || transport === 'hsr' ? 'orange' : isBus ? 'violet' : isPlan ? 'emerald' : isMetro ? 'cyan' : 'blue'];
 
   useEffect(() => {
     if (!open) return;
@@ -521,69 +565,96 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
     ? `${baseGreeting}${t('othersHint', { tabs: otherTabs.map((tab) => t(`tabNames.${tab}`)).join(t('tabJoin')) })}`
     : baseGreeting;
 
+  const canSend = !busy && !exhausted && input.trim().length > 0;
+
   return createPortal(
     <div className="fixed inset-0 z-[110] flex items-end md:items-end md:justify-end md:p-6">
-      <div className="absolute inset-0 bg-slate-950/45 backdrop-blur-[2px] animate-in fade-in duration-200" onClick={onClose} aria-hidden="true" />
+      <div className="absolute inset-0 bg-slate-950/40 backdrop-blur-sm animate-in fade-in duration-200" onClick={onClose} aria-hidden="true" />
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="rail-assistant-title"
-        className="relative w-full md:w-[420px] h-[85vh] md:h-[640px] md:max-h-[calc(100vh-3rem)] flex flex-col rounded-t-[2rem] md:rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 shadow-2xl animate-in fade-in slide-in-from-bottom-6 duration-200 overflow-hidden pb-[env(safe-area-inset-bottom)]"
+        className="relative w-full md:w-[440px] h-[88vh] md:h-[680px] md:max-h-[calc(100vh-3rem)] flex flex-col rounded-t-[1.75rem] md:rounded-[1.75rem] bg-slate-50 dark:bg-slate-950 ring-1 ring-slate-900/10 dark:ring-white/10 shadow-2xl shadow-slate-900/25 animate-in fade-in slide-in-from-bottom-6 duration-200 overflow-hidden pb-[env(safe-area-inset-bottom)]"
       >
-        <header className="flex items-start gap-3 px-5 pt-5 pb-3 border-b border-slate-100 dark:border-white/5">
-          <Sparkles className={`w-5 h-5 mt-0.5 shrink-0 ${accent.icon}`} aria-hidden="true" />
-          <div className="flex-1 min-w-0">
-            <h2 id="rail-assistant-title" className="text-base font-bold tracking-tight text-slate-900 dark:text-white">{t('title')}</h2>
-            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{tx('subtitle')}</p>
+        <header className="relative flex items-center gap-3 px-4 pt-4 pb-3.5 bg-white dark:bg-slate-900 border-b border-slate-200/70 dark:border-white/5">
+          <div className={`pointer-events-none absolute inset-0 bg-gradient-to-b ${accent.wash} to-transparent`} aria-hidden="true" />
+          <Avatar accent={accent} size="lg" />
+          <div className="relative flex-1 min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <h2 id="rail-assistant-title" className="truncate text-base font-bold tracking-tight text-slate-900 dark:text-white">{t('title')}</h2>
+              {quota && (
+                <span
+                  className={`shrink-0 rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold tabular-nums ring-1 ring-inset ${
+                    exhausted
+                      ? 'bg-amber-50 text-amber-800 ring-amber-200 dark:bg-amber-400/10 dark:text-amber-200 dark:ring-amber-400/25'
+                      : 'bg-white/80 text-slate-600 ring-slate-200 dark:bg-white/5 dark:text-slate-300 dark:ring-white/10'
+                  }`}
+                  title={exhausted ? t('exhausted', { limit: quota.limit }) : t('remaining', { n: quota.remaining, limit: quota.limit })}
+                >
+                  <span aria-hidden="true">{exhausted ? t('exhaustedShort') : t('remainingShort', { n: quota.remaining })}</span>
+                  <span className="sr-only">{exhausted ? t('exhausted', { limit: quota.limit }) : t('remaining', { n: quota.remaining, limit: quota.limit })}</span>
+                </span>
+              )}
+            </div>
+            <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">{tx('subtitle')}</p>
           </div>
           {entries.length > 0 && (
-            <button
-              type="button"
-              onClick={clear}
-              aria-label={t('clear')}
-              title={t('clear')}
-              className="w-9 h-9 shrink-0 rounded-full grid place-items-center text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-            >
+            <button type="button" onClick={clear} aria-label={t('clear')} title={t('clear')} className={`relative ${ICON_BUTTON}`}>
               <Trash2 className="w-4 h-4" aria-hidden="true" />
             </button>
           )}
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={t('close')}
-            className="-mr-1.5 w-9 h-9 shrink-0 rounded-full grid place-items-center text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-          >
+          <button type="button" onClick={onClose} aria-label={t('close')} className={`relative -mr-1 ${ICON_BUTTON}`}>
             <X className="w-5 h-5" aria-hidden="true" />
           </button>
         </header>
 
-        <div ref={listRef} className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-4 space-y-3 soft-scrollbar" aria-live="polite">
-          <Bubble role="assistant" label={t('bot')}>{greeting}</Bubble>
-          {entries.map((entry) => (
-            <div key={entry.id} className="space-y-2">
-              <Bubble role={entry.role} label={entry.role === 'user' ? t('you') : t('bot')} userClass={accent.user} error={entry.role === 'assistant' && entry.error}>
-                {entry.text}
-              </Bubble>
-              {entry.role === 'assistant' && entry.locate && entry.locate.state !== 'done' && (
-                <div role="group" aria-label={t('locate.use')} className="ml-1 flex flex-wrap gap-2">
+        <div ref={listRef} className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-5 space-y-4 soft-scrollbar" aria-live="polite">
+          <AssistantRow accent={accent}>
+            <Bubble role="assistant" label={t('bot')}>{greeting}</Bubble>
+            {entries.length === 0 && (
+              <div role="group" aria-labelledby="rail-assistant-suggestions" className="pt-1">
+                <p id="rail-assistant-suggestions" className="mb-2 text-[0.6875rem] font-semibold tracking-wide text-slate-500 dark:text-slate-400">{t('suggestionsLabel')}</p>
+                <div className="flex flex-wrap gap-2">
+                  {suggestions.map(({ key, text }) => (
+                    <button
+                      key={key}
+                      type="button"
+                      disabled={busy || exhausted}
+                      onClick={() => ask(text)}
+                      className={`min-h-10 px-3.5 py-2 rounded-full border text-[0.8125rem] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 disabled:opacity-50 ${accent.chip}`}
+                    >
+                      {text}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </AssistantRow>
+          {entries.map((entry) => entry.role === 'user' ? (
+            <Bubble key={entry.id} role="user" label={t('you')} userClass={accent.solid}>{entry.text}</Bubble>
+          ) : (
+            <AssistantRow key={entry.id} accent={accent}>
+              <Bubble role="assistant" label={t('bot')} error={entry.error}>{entry.text}</Bubble>
+              {entry.locate && entry.locate.state !== 'done' && (
+                <div role="group" aria-label={t('locate.use')} className="flex flex-wrap gap-2">
                   {entry.locate.state === 'busy' ? (
-                    <p className="text-xs text-slate-500 dark:text-slate-400 px-1 animate-pulse motion-reduce:animate-none" role="status">{t('locate.locating')}</p>
+                    <Thinking accent={accent} text={t('locate.locating')} />
                   ) : (
                     <>
                       <button
                         type="button"
                         disabled={busy}
                         onClick={() => { const p = entry.locate!; void locateAndAnswer(p, entry.id); }}
-                        className={`inline-flex items-center gap-1.5 min-h-9 px-3 py-1.5 rounded-full text-xs font-semibold text-white transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:opacity-50 ${accent.button}`}
+                        className={`inline-flex items-center gap-1.5 min-h-10 px-3.5 py-2 rounded-full text-[0.8125rem] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-950 disabled:opacity-50 ${accent.solid}`}
                       >
-                        <LocateFixed className="w-3.5 h-3.5" aria-hidden="true" />
+                        <LocateFixed className="w-4 h-4" aria-hidden="true" />
                         {t('locate.use')}
                       </button>
                       <button
                         type="button"
                         disabled={busy}
                         onClick={() => declineLocate(entry.id)}
-                        className={`min-h-9 px-3 py-1.5 rounded-full border text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-50 ${accent.chip}`}
+                        className="min-h-10 px-3.5 py-2 rounded-full border border-slate-200 bg-white text-[0.8125rem] font-semibold text-slate-700 transition-colors hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 disabled:opacity-50 dark:border-white/10 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-white/10"
                       >
                         {t('locate.decline')}
                       </button>
@@ -591,38 +662,25 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
                   )}
                 </div>
               )}
-              {entry.role === 'assistant' && entry.trains.length > 0 && (
-                <ul className="ml-1 space-y-1.5">
+              {entry.trains.length > 0 && (
+                <ul className="space-y-2">
                   {entry.trains.map(({ leg, train }) => (
-                    <li key={`${leg}-${train.no}`}><TrainChip train={train} leg={leg} transport={transport} /></li>
+                    <li key={`${leg}-${train.no}`}><TrainChip train={train} leg={leg} accent={accent} /></li>
                   ))}
                 </ul>
               )}
-            </div>
+            </AssistantRow>
           ))}
           {busy && (
-            <p className="text-xs text-slate-500 dark:text-slate-400 px-1 animate-pulse motion-reduce:animate-none" role="status">{tx('thinking')}</p>
+            <AssistantRow accent={accent}>
+              <Thinking accent={accent} text={tx('thinking')} />
+            </AssistantRow>
           )}
         </div>
 
-        <div className="border-t border-slate-100 dark:border-white/5 px-4 pt-3 pb-4 space-y-2.5">
-          {entries.length === 0 && (
-            <div role="group" aria-label={t('suggestionsLabel')} className="flex flex-wrap gap-2">
-              {suggestions.map(({ key, text }) => (
-                <button
-                  key={key}
-                  type="button"
-                  disabled={busy || exhausted}
-                  onClick={() => ask(text)}
-                  className={`min-h-9 px-3 py-1.5 rounded-full border text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-50 ${accent.chip}`}
-                >
-                  {text}
-                </button>
-              ))}
-            </div>
-          )}
+        <div className="bg-white dark:bg-slate-900 border-t border-slate-200/70 dark:border-white/5 px-3 pt-3 pb-3">
           <form
-            className="flex items-end gap-2"
+            className={`flex items-end gap-2 rounded-[1.375rem] border border-slate-200 bg-slate-50 py-1.5 pl-4 pr-1.5 transition-[border-color,box-shadow] focus-within:ring-4 dark:border-white/10 dark:bg-slate-800/70 ${accent.focus} ${exhausted ? 'opacity-60' : ''}`}
             onSubmit={(e) => { e.preventDefault(); void ask(input); }}
           >
             <label htmlFor="rail-assistant-input" className="sr-only">{t('inputLabel')}</label>
@@ -641,19 +699,21 @@ export default function RailAssistant({ open, onClose, getContext, transport }: 
               }}
               placeholder={exhausted ? t('exhausted', { limit: quota!.limit }) : tx('placeholder')}
               disabled={exhausted}
-              className="flex-1 min-h-11 max-h-28 resize-none rounded-2xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-slate-800 px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+              className="flex-1 min-w-0 min-h-9 max-h-28 field-sizing-content resize-none bg-transparent py-2 text-[0.9375rem] leading-5 text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-500"
             />
             <button
               type="submit"
-              disabled={busy || exhausted || !input.trim()}
+              disabled={!canSend}
               aria-label={t('send')}
-              className={`w-11 h-11 shrink-0 rounded-full grid place-items-center text-white transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:opacity-40 ${accent.button}`}
+              className={`w-9 h-9 shrink-0 rounded-full grid place-items-center transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-900 ${
+                canSend ? accent.solid : 'bg-slate-200 text-slate-400 dark:bg-white/10 dark:text-slate-500'
+              }`}
             >
-              <Send className="w-4 h-4" aria-hidden="true" />
+              <ArrowUp className="w-[1.125rem] h-[1.125rem]" strokeWidth={2.5} aria-hidden="true" />
             </button>
           </form>
-          <p className="text-[0.6875rem] leading-4 text-slate-500 dark:text-slate-400">
-            {quota && <span className="font-semibold text-slate-600 dark:text-slate-300">{exhausted ? t('exhausted', { limit: quota.limit }) : t('remaining', { n: quota.remaining, limit: quota.limit })} </span>}
+          <p className="mt-2 px-2 text-center text-[0.6875rem] leading-4 text-slate-500 dark:text-slate-400">
+            {exhausted && quota && <span className="font-semibold text-amber-700 dark:text-amber-300">{t('exhausted', { limit: quota.limit })} </span>}
             {tx('disclaimer')}
           </p>
         </div>
@@ -672,50 +732,86 @@ function resolveTrains(reply: AssistantReply, context: AssistantContext) {
   });
 }
 
-function Bubble({ role, label, children, userClass, error }: { role: 'user' | 'assistant'; label: string; children: ReactNode; userClass?: string; error?: boolean }) {
-  const isUser = role === 'user';
+/** 助理的頭像：分頁配色的圓角方塊加星芒 */
+function Avatar({ accent, size }: { accent: Accent; size: 'sm' | 'lg' }) {
+  const box = size === 'lg' ? 'relative w-10 h-10 rounded-2xl' : 'w-7 h-7 rounded-xl';
+  const icon = size === 'lg' ? 'w-5 h-5' : 'w-3.5 h-3.5';
   return (
-    <div className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
-      <p
-        className={`max-w-[85%] whitespace-pre-wrap rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${
-          isUser
-            ? `${userClass ?? 'bg-blue-600 text-white'} rounded-br-md`
-            : error
-              ? 'bg-amber-50 text-amber-900 dark:bg-amber-400/10 dark:text-amber-100 rounded-bl-md'
-              : 'bg-slate-100 text-slate-800 dark:bg-white/5 dark:text-slate-100 rounded-bl-md'
-        }`}
-      >
-        <span className="sr-only">{label}: </span>
-        {children}
-      </p>
+    <div className={`${box} shrink-0 grid place-items-center ring-1 ring-inset ring-white/20 ${accent.solid}`} aria-hidden="true">
+      <Sparkles className={icon} />
     </div>
   );
 }
 
-function TrainChip({ train, leg, transport }: { train: AssistantTrain; leg: 'outbound' | 'return'; transport: AssistantTransport }) {
+/** 助理的一則：左邊頭像，右邊泡泡與它附帶的小卡、按鈕 */
+function AssistantRow({ accent, children }: { accent: Accent; children: ReactNode }) {
+  return (
+    <div className="flex items-start gap-2.5">
+      <Avatar accent={accent} size="sm" />
+      <div className="min-w-0 flex-1 space-y-2.5">{children}</div>
+    </div>
+  );
+}
+
+/** 等候中：三個點加一句說明，減少動態效果時不跳動 */
+function Thinking({ accent, text }: { accent: Accent; text: string }) {
+  return (
+    <div className="inline-flex items-center gap-2.5 rounded-2xl rounded-tl-md border border-slate-200/70 bg-white px-3.5 py-2.5 shadow-sm dark:border-white/10 dark:bg-slate-900" role="status">
+      <span className="flex items-center gap-1" aria-hidden="true">
+        {[0, 150, 300].map((delay) => (
+          <span key={delay} className={`w-1.5 h-1.5 rounded-full ${accent.dot} animate-bounce motion-reduce:animate-none`} style={{ animationDelay: `${delay}ms` }} />
+        ))}
+      </span>
+      <span className="text-xs text-slate-500 dark:text-slate-400">{text}</span>
+    </div>
+  );
+}
+
+function Bubble({ role, label, children, userClass, error }: { role: 'user' | 'assistant'; label: string; children: ReactNode; userClass?: string; error?: boolean }) {
+  const isUser = role === 'user';
+  const text = (
+    <p
+      className={`whitespace-pre-wrap rounded-2xl px-3.5 py-2.5 text-[0.9375rem] leading-relaxed ${
+        isUser
+          ? `max-w-[82%] ${userClass ?? 'bg-blue-700 text-white'} rounded-tr-md`
+          : error
+            ? 'w-fit max-w-full border border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-400/20 dark:bg-amber-400/10 dark:text-amber-100 rounded-tl-md'
+            : 'w-fit max-w-full border border-slate-200/70 bg-white text-slate-800 shadow-sm dark:border-white/10 dark:bg-slate-900 dark:text-slate-100 rounded-tl-md'
+      }`}
+    >
+      <span className="sr-only">{label}: </span>
+      {children}
+    </p>
+  );
+  return isUser ? <div className="flex justify-end">{text}</div> : text;
+}
+
+function TrainChip({ train, leg, accent }: { train: AssistantTrain; leg: 'outbound' | 'return'; accent: Accent }) {
   const { t } = useTranslation(NS);
   const minutes = durationMinutes(train);
   const h = Math.floor(minutes / 60);
   const m = minutes % 60;
   const duration = h ? t('duration', { h, m }) : t('durationMin', { m });
-  const rail = transport === 'hsr' ? 'border-l-orange-500' : 'border-l-blue-500';
   return (
-    <div className={`flex items-center gap-3 rounded-xl border border-slate-200 dark:border-white/10 border-l-4 ${rail} bg-white dark:bg-slate-800/60 px-3 py-2 text-xs`}>
-      <div className="min-w-0">
-        <p className="font-bold text-slate-900 dark:text-white">
+    <div className="relative overflow-hidden rounded-2xl border border-slate-200/70 bg-white pl-4 pr-3.5 py-2.5 shadow-sm dark:border-white/10 dark:bg-slate-900">
+      <span className={`absolute inset-y-0 left-0 w-1 ${accent.rail}`} aria-hidden="true" />
+      <div className="flex items-center gap-2 text-xs">
+        <p className="min-w-0 truncate font-semibold text-slate-600 dark:text-slate-300">
           {leg === 'return' && <span className="mr-1 text-slate-500 dark:text-slate-400">{t('returnLeg')}</span>}
           {train.type ? `${train.type} ` : ''}{t('trainNo', { no: train.no })}
         </p>
-        <p className="mt-0.5 text-slate-500 dark:text-slate-400 tabular-nums">{duration}{train.fare ? ` · NT$${train.fare}` : ''}</p>
+        {train.delayMin !== undefined && (
+          <span className={`ml-auto shrink-0 rounded-full px-2 py-0.5 text-[0.6875rem] font-bold ${train.delayMin > 0 ? 'bg-red-50 text-red-700 dark:bg-red-400/10 dark:text-red-300' : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-400/10 dark:text-emerald-300'}`}>
+            {train.delayMin > 0 ? t('delay', { m: train.delayMin }) : t('onTime')}
+          </span>
+        )}
       </div>
-      <p className="ml-auto text-sm font-bold tabular-nums text-slate-900 dark:text-white whitespace-nowrap">
-        {train.dep} → {train.arr}
-      </p>
-      {train.delayMin !== undefined && (
-        <span className={`shrink-0 rounded-md px-1.5 py-0.5 font-bold ${train.delayMin > 0 ? 'bg-red-50 text-red-700 dark:bg-red-400/10 dark:text-red-300' : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-400/10 dark:text-emerald-300'}`}>
-          {train.delayMin > 0 ? t('delay', { m: train.delayMin }) : t('onTime')}
-        </span>
-      )}
+      <div className="mt-1 flex items-baseline gap-3">
+        <p className="text-lg font-bold tracking-tight tabular-nums text-slate-900 dark:text-white whitespace-nowrap">
+          {train.dep}<span className="mx-1.5 font-normal text-slate-400" aria-hidden="true">→</span><span className="sr-only"> → </span>{train.arr}
+        </p>
+        <p className="ml-auto text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">{duration}{train.fare ? ` · NT$${train.fare}` : ''}</p>
+      </div>
     </div>
   );
 }
