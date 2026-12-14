@@ -21,7 +21,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { ArrowUp, LocateFixed, Sparkles, Trash2, X } from 'lucide-react';
+import { ArrowUp, LocateFixed, MessageCircleMore, Trash2, X } from 'lucide-react';
 import i18n from '../i18n';
 import { askRailAssistant, type AssistantQuota } from '../lib/railAssistantClient';
 import { MAX_MESSAGE_CHARS, durationMinutes, nearbyAnsweredByTabs, type AssistantContext, type AssistantReply, type AssistantTrain, type AssistantTransport } from '../lib/railAssistant';
@@ -732,13 +732,13 @@ function resolveTrains(reply: AssistantReply, context: AssistantContext) {
   });
 }
 
-/** 助理的頭像：分頁配色的圓角方塊加星芒 */
+/** 助理的頭像：分頁配色的圓角方塊加對話泡泡 */
 function Avatar({ accent, size }: { accent: Accent; size: 'sm' | 'lg' }) {
   const box = size === 'lg' ? 'relative w-10 h-10 rounded-2xl' : 'w-7 h-7 rounded-xl';
   const icon = size === 'lg' ? 'w-5 h-5' : 'w-3.5 h-3.5';
   return (
     <div className={`${box} shrink-0 grid place-items-center ring-1 ring-inset ring-white/20 ${accent.solid}`} aria-hidden="true">
-      <Sparkles className={icon} />
+      <MessageCircleMore className={icon} />
     </div>
   );
 }

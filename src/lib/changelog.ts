@@ -55,6 +55,7 @@ export const CHANGELOG: readonly ChangeDay[] = [
   {
     date: '2026-12-14',
     items: [
+      { kind: 'changed', zh: '「問 AI」的圖示從星星換成對話泡泡，一看就知道是可以聊天問問題的地方。', en: 'The "Ask AI" icon is now a chat bubble instead of sparkles, so it reads as a place to ask questions.' },
       { kind: 'changed', zh: '「問 AI」對話視窗換了新樣子：標題旁直接顯示今天還能問幾次，建議問題放進對話裡，回答前有等候動畫，提到的車次改成更好讀的小卡，輸入框和送出鍵合成一條。按鈕與白字的顏色也調深一些，在戶外比較看得清楚。', en: 'The "Ask AI" chat has a new look. How many questions you have left today now sits next to the title, suggested questions appear in the chat, a typing indicator shows while it answers, trains it mentions are easier-to-read cards, and the text box and send button are one bar. Buttons with white text are a little darker so they are easier to read outdoors.' },
     ],
   },
