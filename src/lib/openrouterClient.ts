@@ -28,6 +28,7 @@
 //   dolphin-mistral-24b, baidu/cobuddy, nemotron embed/super/nano ×3.
 export const FREE_MODELS = [
   'google/gemma-4-26b-a4b-it:free',      // MoE, 4B active — fast, proven in production
+  'meta/muse-ember-1.1:free',
   'xingchen-agi/xing4.0-29b-a4b:free',   // MoE, 4B active
   'google/gemma-4-31b-it:free',
   'recursive/flint-v1.0:free',
