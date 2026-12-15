@@ -1,12 +1,18 @@
 name: 🚇 每週日自動更新 TDX 捷運靜態資料
 
 on:
-  # 每週日台灣時間 03:00 執行（UTC 19:00，因台灣為 UTC+8）
+  # 每週日台灣時間 03:00 執行（UTC 19:00，因台灣為 UTC+8）。
+  # 車站、轉乘與時刻表每週更新；票價（ODFare）極少變動，僅在每月第一個週日（台灣日期 1～7 日）一併更新。
   schedule:
     - cron: '0 19 * * 6'
 
-  # 允許手動從 GitHub UI 觸發
+  # 允許手動從 GitHub UI 觸發（預設含票價）
   workflow_dispatch:
+    inputs:
+      include_fares:
+        description: '一併更新 7 個捷運系統的票價（ODFare）'
+        type: boolean
+        default: true
 
 # 給 GITHUB_TOKEN 寫入權限（push commit 需要）
 permissions:
@@ -32,14 +38,32 @@ jobs:
       - name: 📦 Install dependencies
         run: npm ci
 
+      - name: 🧭 決定是否更新票價
+        id: fares
+        run: |
+          taipei_day=$((10#$(TZ=Asia/Taipei date +%d)))
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            include_fares="${{ inputs.include_fares }}"
+          elif [ "$taipei_day" -le 7 ]; then
+            include_fares=true
+          else
+            include_fares=false
+          fi
+          echo "include_fares=$include_fares" >> "$GITHUB_OUTPUT"
+          echo "本次是否更新捷運票價：$include_fares（台灣日期：$(TZ=Asia/Taipei date '+%Y-%m-%d')）"
+
       - name: 🚀 執行 fetch-tdx-metro 腳本
         env:
           TDX_CLIENT_ID: ${{ secrets.TDX_CLIENT_ID }}
           TDX_CLIENT_SECRET: ${{ secrets.TDX_CLIENT_SECRET }}
         # 預抓每個系統的 Station / S2STravelTime / LineTransfer / StationTransfer /
-        # StationPlatform / ODFare（逐起點）與站別時刻表，供前端 static-first 讀取以避開 429。
+        # StationPlatform 與站別時刻表，每月第一個週日額外抓 ODFare（逐起點），供前端 static-first 讀取以避開 429。
         run: |
-          npm run fetch-metro-data
+          if [ "${{ steps.fares.outputs.include_fares }}" = "true" ]; then
+            npm run fetch-metro-data
+          else
+            npm run fetch-metro-data -- --skip-fares
+          fi
 
       - name: 🧱 補上站點 floor（fallback，不覆蓋完整 /Station 快照）
         # 若某系統的 /Station 在上一步 429/失敗，仍保有可供選單使用的站點清單。
@@ -58,7 +82,11 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add public/data/
-          git commit -m "chore: 🚇 自動更新 TDX 捷運靜態資料 $(date -u '+%Y-%m-%d')"
+          if [ "${{ steps.fares.outputs.include_fares }}" = "true" ]; then
+            git commit -m "chore: 🚇 自動更新 TDX 捷運靜態資料（含票價） $(TZ=Asia/Taipei date '+%Y-%m-%d')"
+          else
+            git commit -m "chore: 🚇 自動更新 TDX 捷運靜態資料 $(TZ=Asia/Taipei date '+%Y-%m-%d')"
+          fi
           git push
 
       - name: ✅ 資料無變動，跳過 commit

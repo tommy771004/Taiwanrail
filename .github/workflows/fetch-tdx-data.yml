@@ -1,12 +1,13 @@
 name: 🚄 每日自動更新 TDX 靜態資料
 
 on:
-  # 每天台灣時間 05:00 執行（UTC 21:00），分兩種模式（由下方「決定執行模式」步驟判斷）：
+  # 每天台灣時間 05:00 執行（UTC 21:00），分三種排程模式（由下方「決定執行模式」步驟判斷）：
   # - daily：每日時刻表增量更新。只抓現有最新一天的隔天（最新 10/31 → 抓 11/1），
   #   再以最新一天為準保留 14 天、刪掉更舊的（→ 刪 10/18）。漏跑或 TDX 晚發布時
   #   會自動補齊到日期選單最後一天（今天 + 13 天）。
-  # - full：另外重抓車站、全週時刻表與票價。這些資料很大又很少變，維持每四天一次
-  #   （UTC 日期 1、5、9、13、17、21、25、29 號，與先前 cron */4 相同），不增加 TDX 用量。
+  # - regular：另外重抓車站與全週時刻表（不含票價）。每四天一次（台灣時間 5、9、13、17、21、25、29 號）。
+  # - full：車站、全週時刻表、每日時刻表與票價（ODFare）。票價極少變動且檔案很大，
+  #   每月執行一次（台灣時間每月 1 號 05:00）。
   #   公車站牌與路線另有排程：.github/workflows/fetch-tdx-bus.yml（每週）。
   schedule:
     - cron: '0 21 * * *'
@@ -15,10 +16,12 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'full = 全部資料；daily = 只做每日時刻表增量更新'
+        description: 'full = 全部含票價；regular = 車站與時刻表（不含票價）；fares = 只更新票價；daily = 只做每日時刻表增量更新'
         type: choice
         options:
           - full
+          - regular
+          - fares
           - daily
         default: full
 
@@ -54,33 +57,48 @@ jobs:
       - name: 📦 Install dependencies
         run: npm ci
 
-      # 4. 決定執行模式：手動觸發看輸入值；排程則 UTC 日期 1、5、9 … 29 號跑 full，其餘 daily
+      # 4. 決定執行模式：手動觸發看輸入值；排程以台灣時間日期判斷：
+      #    每月 1 號跑 full（含票價），5、9、13、17、21、25、29 號跑 regular（不含票價），其餘 daily
       - name: 🧭 決定執行模式
         id: mode
         run: |
+          taipei_day=$((10#$(TZ=Asia/Taipei date +%d)))
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             mode="${{ inputs.mode }}"
-          elif [ $(( (10#$(date -u +%d) - 1) % 4 )) -eq 0 ]; then
+          elif [ "$taipei_day" -eq 1 ]; then
             mode=full
+          elif [ $(( (taipei_day - 1) % 4 )) -eq 0 ]; then
+            mode=regular
           else
             mode=daily
           fi
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
-          echo "執行模式：$mode"
+          echo "執行模式：$mode（台灣日期：$(TZ=Asia/Taipei date '+%Y-%m-%d')）"
 
       # 5. 執行抓取腳本（注入 TDX credentials）
-      #    full：車站、全週 GeneralTimetable、每日時刻表增量更新與 ODFare。
+      #    full：車站、全週 GeneralTimetable、每日時刻表增量更新與 ODFare（每月一次）。
+      #    regular：車站、全週 GeneralTimetable 與每日時刻表增量更新，跳過 ODFare（每四天一次）。
+      #    fares：只更新台鐵與高鐵 ODFare（手動觸發用）。
       #    daily：只做每日時刻表增量更新。
       - name: 🚀 執行 fetch-tdx-data 腳本
         env:
           TDX_CLIENT_ID: ${{ secrets.TDX_CLIENT_ID }}
           TDX_CLIENT_SECRET: ${{ secrets.TDX_CLIENT_SECRET }}
         run: |
-          if [ "${{ steps.mode.outputs.mode }}" = "full" ]; then
-            npm run fetch-data
-          else
-            npm run fetch-daily
-          fi
+          case "${{ steps.mode.outputs.mode }}" in
+            full)
+              npm run fetch-data
+              ;;
+            regular)
+              npm run fetch-data -- --skip-fares
+              ;;
+            fares)
+              npm run fetch-fares
+              ;;
+            *)
+              npm run fetch-daily
+              ;;
+          esac
 
       # 6. 驗證完整 JSON 與最低資料量，避免部分回應覆寫正式資料
       - name: 🧪 驗證 TDX 資料完整性
@@ -103,11 +121,20 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add public/data/
-          if [ "${{ steps.mode.outputs.mode }}" = "full" ]; then
-            git commit -m "chore: 🚄 自動更新 TDX 靜態資料 $(date -u '+%Y-%m-%d')"
-          else
-            git commit -m "chore: 📅 每日時刻表增量更新 $(TZ=Asia/Taipei date '+%Y-%m-%d')"
-          fi
+          case "${{ steps.mode.outputs.mode }}" in
+            full)
+              git commit -m "chore: 🚄 自動更新 TDX 靜態資料（含票價） $(TZ=Asia/Taipei date '+%Y-%m-%d')"
+              ;;
+            regular)
+              git commit -m "chore: 🚄 自動更新 TDX 靜態資料 $(TZ=Asia/Taipei date '+%Y-%m-%d')"
+              ;;
+            fares)
+              git commit -m "chore: 💰 自動更新 TDX 票價資料 $(TZ=Asia/Taipei date '+%Y-%m-%d')"
+              ;;
+            *)
+              git commit -m "chore: 📅 每日時刻表增量更新 $(TZ=Asia/Taipei date '+%Y-%m-%d')"
+              ;;
+          esac
           # 執行期間若有其他 commit 進來，先 rebase 再 push
           git pull --rebase origin "${GITHUB_REF_NAME}"
           git push

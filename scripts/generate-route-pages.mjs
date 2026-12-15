@@ -1423,7 +1423,9 @@ ${relatedBlock}${statsBlock}${faqBlock}
 }
 
 // About / data / privacy page. Every statement here has to stay true of the code:
-// the refresh cadence is .github/workflows/fetch-tdx-data.yml (every four days), the
+// the refresh cadence is .github/workflows/fetch-tdx-data.yml (daily timetables every day,
+// rail stations/weekly timetables every four days, rail fares monthly) and fetch-tdx-metro.yml
+// (metro stations/timetables weekly, metro fares monthly), the
 // daily-timetable window is DAILY_WINDOW_DAYS, THSR having no delay data is getTHSRLiveBoard, the logged
 // fields are the INSERT in api/log.ts, the bus snapshot is weekly (fetch-tdx-bus.yml), and YouBike data is
 // the operator's nationwide feed with data.taipei as the Taipei-only backup (src/lib/youbikeFeed.ts).
@@ -1451,7 +1453,7 @@ function aboutPageFor(locale = 'zh') {
       'It is an independent, unofficial site. It is not affiliated with Taiwan Railway Corporation, Taiwan High Speed Rail Corporation, any metro or bus operator, or YouBike. Buy tickets through the official channels.',
     ]],
     ['Where the data comes from', [
-      `Timetables, fares and station lists come from the Ministry of Transportation and Communications <a href="${TDX_SOURCE}" rel="external noopener noreferrer">TDX open data platform</a>. They are refreshed automatically every four days and published with the site. Daily timetables cover roughly the next two weeks, so extra trains and cancellations already announced by the operator are included; dates beyond that use the regular weekly timetable. The current timetable data is as of ${dataAsOf}.`,
+      `Timetables, fares and station lists come from the Ministry of Transportation and Communications <a href="${TDX_SOURCE}" rel="external noopener noreferrer">TDX open data platform</a> and are published with the site: rail station lists and weekly timetables refresh automatically every four days, daily timetables update every day (covering roughly the next two weeks, so extra trains and cancellations already announced by the operator are included; dates beyond that use the regular weekly timetable), metro station lists and timetables refresh weekly, and fares refresh monthly. The current timetable data is as of ${dataAsOf}.`,
       'TRA delays and metro arrival boards are fetched live when you search. THSR publishes no live delay feed, so THSR trains never show a delay figure. Place-name search uses OpenStreetMap Nominatim.',
       'Bus stops and routes also come from TDX and are refreshed weekly; estimated bus arrival times are fetched live from TDX while a stop or route page is open, every 60 seconds.',
       `YouBike station and bike counts come from <a href="https://www.youbike.com.tw/" rel="external noopener noreferrer">YouBike</a>’s own nationwide station feed, re-read every 60 seconds. When that feed cannot be reached, the Taipei City open-data feed is used instead; it covers Taipei City only and the page says so.`,
@@ -1475,7 +1477,7 @@ function aboutPageFor(locale = 'zh') {
       '本站為獨立開發的非官方網站，與國營臺灣鐵路股份有限公司、台灣高速鐵路股份有限公司、各捷運與公車營運機構及 YouBike 微笑單車均無隸屬或合作關係。購票請使用官方管道。',
     ]],
     ['資料來源與更新頻率', [
-      `時刻表、票價與車站資料來自交通部 <a href="${TDX_SOURCE}" rel="external noopener noreferrer">TDX 運輸資料流通服務平臺</a>，每四天自動更新一次並隨網站重新發布。每日時刻表約涵蓋未來兩週，營運單位已公告的加班車與停駛都會反映；更後面的日期改用每週固定時刻表。目前時刻表資料截至 ${dataAsOf}。`,
+      `時刻表、票價與車站資料來自交通部 <a href="${TDX_SOURCE}" rel="external noopener noreferrer">TDX 運輸資料流通服務平臺</a>，並隨網站重新發布：台鐵與高鐵的車站與每週固定時刻表每四天自動更新，每日時刻表每天更新（約涵蓋未來兩週，營運單位已公告的加班車與停駛都會反映，更後面的日期改用每週固定時刻表）；捷運車站與時刻表每週更新；票價每月自動更新一次。目前時刻表資料截至 ${dataAsOf}。`,
       '台鐵誤點與捷運到站看板在查詢時即時取得。高鐵沒有公開的即時誤點資料，因此高鐵班次不顯示誤點分鐘數。地名搜尋使用 OpenStreetMap Nominatim。',
       '公車站牌與路線同樣來自 TDX，每週更新一次；公車預估到站時間在開著站牌頁或路線頁時向 TDX 即時取得，每 60 秒更新。',
       `YouBike 站點與車位數來自 <a href="https://www.youbike.com.tw/" rel="external noopener noreferrer">YouBike 微笑單車</a>官方的全國站點資料，每 60 秒重新取得。官方資料無法取得時改用臺北市資料大平臺，此時只有臺北市的站點，頁面會註明。`,

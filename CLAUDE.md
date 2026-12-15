@@ -102,10 +102,11 @@ npm run test:youbike  # 單車: official/Taipei feed normalising, nearby/search(
 npm run test:honeypot # 蜜罐: scanner paths only (never a real page or dataset), bomb once per address, ban fails open
 npm run test:ip-location # 網路位置: Vercel IP headers → lat/lon, missing/broken → nothing (never a default), never CDN-cached
 npm run test:request-savings # 1-day browser cache on icons + /data/ only, favicon.ico exists, /api/log browser-side dedup matches the server's key
-npm run fetch-data       # tsx scripts/fetch-tdx-data.ts — pulls fresh TDX static rail data into public/data/
+npm run fetch-data       # tsx scripts/fetch-tdx-data.ts — pulls fresh TDX static rail data into public/data/ (--skip-fares / --fares-only)
 npm run fetch-daily      # same script, --daily-only: just the incremental daily-timetable step (see below)
+npm run fetch-fares      # same script, --fares-only: just TRA/THSR ODFare snapshots
 npm run fetch-bus-data   # tsx scripts/fetch-tdx-bus.ts — 公車 stop/route snapshot per city, skipped when TDX DataVersion is unchanged (--force refetches)
-npm run fetch-metro-data # tsx scripts/fetch-tdx-metro.ts — same, for the 7 metro/LRT systems (public/data/metro_*)
+npm run fetch-metro-data # tsx scripts/fetch-tdx-metro.ts — same, for the 7 metro/LRT systems (public/data/metro_*, supports --skip-fares / --fares-only)
 npm run build-metro-floor # regenerate the hardcoded metro-station fallback list (see Metro section)
 npm run build-trtc-platforms # regenerate the hand-made 台北捷運 platform table from zh.wikipedia (see Metro section)
 npm run build-metro-crowd # monthly: historical ridership → typical crowding per segment/hour (see Metro section)
@@ -178,9 +179,10 @@ extra trains, cancellations and retimes. On top of it the fetch script keeps a *
   `OriginStationID`** into `public/data/tra-fares/{id}.json` (~2MB each, lazy-loaded per origin).
 - `.github/workflows/fetch-tdx-data.yml` runs every day at 05:00 Taipei. Most days it runs
   `npm run fetch-daily` (`fetch-tdx-data.ts --daily-only`: the incremental daily-timetable step
-  above, nothing else); on UTC days 1, 5, 9 … 29 — the old `*/4` cadence, so TDX usage for the big
-  datasets does not grow — it runs the full `npm run fetch-data` (stations, weekly timetables, daily
-  step, fares). A manual dispatch defaults to full. It commits changed data, and the commit
+  above, nothing else); on Taipei days 5, 9, 13, 17, 21, 25, 29 it runs `regular` (`npm run
+  fetch-data -- --skip-fares`: stations, weekly timetables, daily step); and once a month on Taipei
+  day 1 it runs the full `npm run fetch-data` (adding TRA/THSR ODFare). A manual dispatch defaults
+  to full (and also offers `regular`, `fares`, `daily`). It commits changed data, and the commit
   triggers a Vercel redeploy. **Data freshness is a deploy artifact, not runtime.** Its change
   detection uses `git status --porcelain` (not `git diff`) because each run adds and prunes whole
   daily-timetable files, and `git diff` cannot see untracked ones.
@@ -280,7 +282,9 @@ path-specific TTLs, and serve stale cache on 429/5xx. Critical gotchas encoded t
 
 `src/lib/metro.ts` layers over TDX `/v2/Rail/Metro/...` for 7 operators (`METRO_SYSTEMS` in that
 file: TRTC/NTMC/TYMC/TMRT/KRTC/KLRT/NTDLRT). It follows the same static-first pattern as rail, but
-per-system: `scripts/fetch-tdx-metro.ts` writes weekly snapshots to `public/data/metro_<sys>/`.
+per-system: `scripts/fetch-tdx-metro.ts` writes weekly snapshots to `public/data/metro_<sys>/`
+(`.github/workflows/fetch-tdx-metro.yml`, Sunday 03:00 Taipei; `ODFare` runs monthly on the first
+Sunday via `--skip-fares` on other weeks).
 Key differences from TRA/THSR:
 - There are no OD train numbers. A same-line "journey" is fare (static `ODFare` snapshot) plus a
   travel-time/stop list computed from the static `S2STravelTime` snapshot; a cross-line trip is

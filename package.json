@@ -51,6 +51,7 @@
     "verify:data": "tsx scripts/verify-tdx-data.ts",
     "fetch-data": "tsx scripts/fetch-tdx-data.ts",
     "fetch-daily": "tsx scripts/fetch-tdx-data.ts --daily-only",
+    "fetch-fares": "tsx scripts/fetch-tdx-data.ts --fares-only",
     "fetch-metro-data": "tsx scripts/fetch-tdx-metro.ts",
     "fetch-bus-data": "tsx scripts/fetch-tdx-bus.ts",
     "build-metro-s2s": "tsx scripts/metro-s2s-from-timetable.ts",

@@ -331,13 +331,37 @@ async function fetchDailyTimetables(token: string) {
   }
 }
 
+async function fetchFares(token: string) {
+  // 票價對照表 (ODFare)
+  // TRA ODFare 全量約 535 MB，超過 GitHub 100 MB 限制。
+  // 解法：抓一次後按 OriginStationID 拆成小檔案存入 tra-fares/。
+  // 每組 OD 都含順行與逆行兩筆（環島兩個方向），實際直達路線只會是距離較短的那筆，
+  // 所以寫檔前先消歧義：檔案體積減半，用戶端每次台鐵搜尋要下載的量也減半。
+  await fetchAndSplitByOrigin(
+    'https://tdx.transportdata.tw/api/basic/v3/Rail/TRA/ODFare?$format=JSON',
+    token,
+    'tra-fares',
+    pickShortestRouteFares,
+  );
+  await fetchAndSave('https://tdx.transportdata.tw/api/basic/v2/Rail/THSR/ODFare?$format=JSON', token, 'thsr-fares.json');
+}
+
 async function main() {
   // --daily-only：每天排程只做每日時刻表的增量更新，不重抓車站、全週時刻表與票價。
+  // --skip-fares：抓車站、全週時刻表與每日時刻表，跳過票價（票價改為每月一次）。
+  // --fares-only：只重抓台鐵與高鐵票價（ODFare）。
   const dailyOnly = process.argv.includes('--daily-only');
+  const faresOnly = process.argv.includes('--fares-only');
+  const skipFares = process.argv.includes('--skip-fares');
+
   console.log(
     dailyOnly
       ? '\n🚀 開始執行每日時刻表增量更新...\n'
-      : '\n🚀 開始執行 TDX 靜態資料拉取腳本 (Stage 2: 終極效能版)...\n',
+      : faresOnly
+        ? '\n🚀 開始執行 TDX 票價資料（ODFare）更新...\n'
+        : skipFares
+          ? '\n🚀 開始執行 TDX 車站與時刻表靜態資料更新（跳過票價）...\n'
+          : '\n🚀 開始執行 TDX 靜態資料拉取腳本 (Stage 2: 終極效能版)...\n',
   );
 
   const token = await getTDXToken();
@@ -348,6 +372,12 @@ async function main() {
   if (dailyOnly) {
     await fetchDailyTimetables(token);
     console.log('\n🎉 每日時刻表增量更新完成！\n');
+    return;
+  }
+
+  if (faresOnly) {
+    await fetchFares(token);
+    console.log('\n🎉 TDX 票價資料（ODFare）更新完成！\n');
     return;
   }
 
@@ -362,21 +392,16 @@ async function main() {
   // 3. 每日時刻表增量更新（GeneralTimetable 只有一週的行駛樣式，抓不到加開／停駛／改點）
   await fetchDailyTimetables(token);
 
+  if (skipFares) {
+    console.log('\n⏭️ 已指定 --skip-fares，跳過票價更新（由每月排程處理）。\n');
+    return;
+  }
+
   console.log('\n⏳ 為了避免觸發 TDX 針對大型檔案的 429 限制，等待 60 秒...\n');
   await new Promise(r => setTimeout(r, 60000));
 
   // 4. 票價對照表 (ODFare)
-  // TRA ODFare 全量約 535 MB，超過 GitHub 100 MB 限制。
-  // 解法：抓一次後按 OriginStationID 拆成小檔案存入 tra-fares/。
-  // 每組 OD 都含順行與逆行兩筆（環島兩個方向），實際直達路線只會是距離較短的那筆，
-  // 所以寫檔前先消歧義：檔案體積減半，用戶端每次台鐵搜尋要下載的量也減半。
-  await fetchAndSplitByOrigin(
-    'https://tdx.transportdata.tw/api/basic/v3/Rail/TRA/ODFare?$format=JSON',
-    token,
-    'tra-fares',
-    pickShortestRouteFares,
-  );
-  await fetchAndSave('https://tdx.transportdata.tw/api/basic/v2/Rail/THSR/ODFare?$format=JSON', token, 'thsr-fares.json');
+  await fetchFares(token);
 
   console.log('\n🎉 第二批靜態資料 (包含全台時刻表與票價) 已準備完畢！\n');
 }

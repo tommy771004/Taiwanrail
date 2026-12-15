@@ -230,6 +230,11 @@ async function saveSystemODFare(systemCode: string, token: string, dataDir: stri
 }
 
 async function main() {
+  // --skip-fares：跳過票價（ODFare），由每月一次的排程抓取。
+  // --fares-only：只抓 7 個捷運系統的票價（ODFare）。
+  const skipFares = process.argv.includes('--skip-fares');
+  const faresOnly = process.argv.includes('--fares-only');
+
   const token = await getTDXToken();
   if (!token) return;
 
@@ -239,12 +244,20 @@ async function main() {
   const systems = ['TRTC', 'NTMC', 'TYMC', 'TMRT', 'KRTC', 'KLRT', 'NTDLRT'];
 
   for (const sys of systems) {
+    if (faresOnly) {
+      await saveSystemODFare(sys, token, dataDir);
+      await sleep(800);
+      continue;
+    }
+
     // 1) Static reference data (stations / travel times / line transfers / …).
     await saveSystemStatic(sys, token, dataDir);
 
     // 2) Per-origin OD fares (split into metro_<sys>/fares/<origin>.json).
-    await saveSystemODFare(sys, token, dataDir);
-    await sleep(800);
+    if (!skipFares) {
+      await saveSystemODFare(sys, token, dataDir);
+      await sleep(800);
+    }
 
     // 3) Per-station timetables (split into metro_<sys>/<station>.json).
     const url = `${METRO_BASE}/StationTimeTable/${sys}?$format=JSON`;
